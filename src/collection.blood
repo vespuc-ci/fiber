@@ -3,8 +3,13 @@ namespace fiber
 priv struct Entry { name: str, fields: Map<str, str>, full: str, trace: Trace = Trace {} }
 priv struct Document { entries: Vec<Entry>, full: str, collection: bool, inherited_scale: Map<str, str> = Map.new() }
 
-// Section ids are also directory names, never paths supplied to the filesystem verbatim.
 priv fn document(path: str, source: str, params: Vec<Parameter>) -> Document needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let refs: Map<str, str> = Map.new()
+    resolve_document(path, source, params, mut refs)?
+}
+
+// Section ids are also directory names, never paths supplied to the filesystem verbatim.
+priv fn resolve_document(path: str, source: str, params: Vec<Parameter>, mut refs: Map<str, str>) -> Document needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
     let ids: Vec<str> = []
     let blocks: Vec<str> = []
     let offsets: Vec<u64> = [0]
@@ -35,10 +40,10 @@ priv fn document(path: str, source: str, params: Vec<Parameter>) -> Document nee
         Parsed { values: Map.new(), literals: Map.new() }
     } else { parse(blocks[0], "preset", params, 0)? }
     let name = header.values.remove("preset") ?? ""
-    let names = file_colors(path, mut header.values)?
+    let names = file_colors(path, mut header.values, mut refs)?
     substitute(mut header.values, names)?
     let trace = Trace {}
-    let base = preset(path, name, params, mut trace)?
+    let base = preset(path, name, params, mut trace, mut refs)?
     let inherited_scale: Map<str, str> = Map.new()
     if header.values.contains("coarseness") {
         for key in scale_fields() { inherited_scale.insert(key.clone(), token(base,key)?) }

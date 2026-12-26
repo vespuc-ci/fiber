@@ -32,12 +32,12 @@ priv fn hex_value(key: str, raw: str) -> str fails { Invalid } {
     value
 }
 
-priv fn load_colors(path: str) -> Map<str, str> needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+priv fn load_colors(path: str, mut refs: Map<str, str>) -> Map<str, str> needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
     let names = named_colors()
 
     if !path.ends_with(".palette") { fail problem("E_PALETTE", ("palette", path.clone()), "expected a .palette file", []) }
     let before = names.len()
-    for raw in source_text(path)?.lines() {
+    for raw in reference_text(path, mut refs)?.lines() {
         let line = raw.trim()
         if line.is_empty() || line.starts_with("#") { continue }
         let pair = line.split("=")
@@ -53,9 +53,9 @@ priv fn load_colors(path: str) -> Map<str, str> needs { std.sys.Fs } fails { Inv
     names
 }
 
-priv fn file_colors(owner: str, mut layer: Map<str, str>) -> Map<str, str> needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+priv fn file_colors(owner: str, mut layer: Map<str, str>, mut refs: Map<str, str>) -> Map<str, str> needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
     let .Some(path) = layer.remove("palette") else { return named_colors() }
-    load_colors(std.path.join(std.path.parent(owner) ?? "", path))?
+    load_colors(std.path.join(std.path.parent(owner) ?? "", path), mut refs)?
 }
 
 priv fn substitute(mut layer: Map<str, str>, names: Map<str, str>) fails { Invalid } {

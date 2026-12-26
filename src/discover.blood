@@ -18,9 +18,11 @@ priv fn explain(p: Parameter) -> str {
 priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std.sys.Stdio } fails { Invalid, std.sys.IoError } {
     let json = args[args.len() - 1] == "--json"
     let end = if json { args.len() - 1 } else { args.len() }
+    let refs: Map<str, str> = Map.new()
     if args[0] == "schema" && end == 2 && json && !args[1].starts_with("--") {
-        let doc = document(args[1], source_text(args[1])?, params)?
-        let report = field_report(args[1], doc, params)?
+        let source = source_text(args[1])?
+        let doc = resolve_document(args[1], source, params, mut refs)?
+        let report = field_report(args[1], doc, params, revision(source, refs)?)?
         std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
         return
     }
@@ -30,7 +32,7 @@ priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std
         return
     }
     if args[0] == "list" && (end == 2 || end == 3) && args[1] == "colors" {
-        let names = if end == 3 { load_colors(args[2])? } else { named_colors() }
+        let names = if end == 3 { load_colors(args[2], mut refs)? } else { named_colors() }
         if json { std.sys.Stdio.write_out("${std.json.encode(names)}\n")? }
         else {
             for key in names.keys_view() { std.sys.Stdio.write_out("$key = ${token(names, key)?}\n")? }
@@ -70,7 +72,7 @@ priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std
         fail problem("E_DESCRIBE", ("name", name.clone()), "expected a built-in, .preset file, control or parameter", ["linen", "threads"])
     }
     let trace = Trace {}
-    let fields = preset("", name, params, mut trace)?
+    let fields = preset("", name, params, mut trace, mut refs)?
     let example = "preset = $name"
     if json {
         let desc = Description { version: VERSION, name: name.clone(), effective: fields, example }

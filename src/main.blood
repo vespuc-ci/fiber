@@ -21,6 +21,7 @@ priv fn usage(args: Vec<str>) -> Invalid {
 priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Invalid, std.sys.IoError } {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" || (args.len() == 2 && args[1] == "--help") {
         std.sys.Stdio.write_out(HELP)?
+        std.sys.Stdio.write_out("  csfiber edit RECIPE --revision REV --scope recipe|variant [--variant NAME] --field ID --value VALUE\n")?
         let spec = inspection_spec(parameters())
         for command in spec.commands { std.sys.Stdio.write_out("  csfiber $command\n")? }
         std.sys.Stdio.write_out("CPU proofs: 128..512 px (384 default); use --vary sheen=0.1:0.7. Not a final bake.\n")?
@@ -31,6 +32,11 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
         return
     }
     let params = parameters()
+    if args[0] == "edit" {
+        let candidate = edit(args, params)?
+        std.sys.Stdio.write_out("${std.json.encode(candidate)}\n")?
+        return
+    }
     if args[0] == "quality" {
         if args.len() != 2 { fail usage(args) }
         let result = inspect_bake(args[1], params)?

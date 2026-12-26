@@ -1,0 +1,102 @@
+namespace fiber
+
+// Length-prefix the exact inputs in resolution order. Absolute paths are not
+// part of the revision: a project with intact relative references can move.
+priv fn revision(source: str, refs: Map<str, str>) -> str fails { Invalid } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_le(source.len())
+    bytes.push_str(source)
+    for path in refs.keys_view() {
+        let text = token(refs, path)?
+        bytes.push_u64_le(text.len())
+        bytes.push_str(text)
+    }
+    let digest = std.crypto.sha256(bytes.view_of())
+    let hex: Vec<u8> = []
+    for b in digest { hex.push(b) }
+    std.text.to_hex(hex)
+}
+
+priv struct Edit { revision: str, scope: str, variant: str, field: str, value: str }
+
+@derive(std.Json)
+priv struct Candidate {
+    schema: str = "fiber/edit/1", version: str, previous_revision: str, revision: str,
+    scope: str, variant: str, field: str, source: str, recipe: str
+}
+
+priv fn edit_request(args: Vec<str>) -> Edit fails { Invalid } {
+    if (args.len() != 10 && args.len() != 12) || args[1].starts_with("--") { fail usage(args) }
+    let options: Map<str, str> = Map.new()
+    let flags: Vec<str> = ["--revision", "--scope", "--variant", "--field", "--value"]
+    let i: u64 = 2
+    while i < args.len() {
+        let key = args[i]
+        if !flags.contains(key) || options.contains(key) { fail usage(args) }
+        options.insert(key.clone(), args[i+1].clone())
+        i += 2
+    }
+    let scope = options.lookup("--scope") ?? ""
+    let variant = options.lookup("--variant") ?? ""
+    if scope == "variant" {
+        if !slug(variant) { fail usage(args) }
+    } else if scope != "recipe" || options.contains("--variant") { fail usage(args) }
+    if !options.contains("--revision") || !options.contains("--field") || !options.contains("--value") { fail usage(args) }
+    let value = token(options, "--value")?
+    if value.trim().is_empty() || value.contains("\n") || value.contains("\r") || value.contains("=") {
+        fail problem("E_VALUE", ("--value", value), "expected a single nonempty assignment value", [])
+    }
+    Edit { scope, variant, field: token(options, "--field")?, revision: token(options, "--revision")?, value: value.trim() }
+}
+
+// Only use target-local spans. An origin can belong to a different file or
+// a control that supplies several technical fields and must never be patched.
+priv fn patch_source(source: str, local: Map<str, Literal>, request: Edit) -> str fails { Invalid } {
+    if local.lookup(request.field) is .Some(literal) {
+        return "${source[0..literal.span[0]]}${request.value}${source[literal.span[1]..source.len()]}"
+    }
+    let last: u64 = 0
+    for key in local.keys_view() { last = std.num.max(last, token(local, key)?.span[1]) }
+    if last == 0 { fail problem("E_TARGET", ("variant", request.variant.clone()), "missing local insertion point", []) }
+    let end = source.find_from("\n", last) ?? source.len()
+    let line = "${request.field} = ${request.value}"
+    if end == source.len() {
+        let eol = if source.contains("\r\n") { "\r\n" } else { "\n" }
+        return "$source$eol$line"
+    }
+    let eol = if source.byte(end-1) == 13 { "\r\n" } else { "\n" }
+    "${source[0..end+1]}$line$eol${source[end+1..source.len()]}"
+}
+
+priv fn edit_target(doc: Document, request: Edit) -> u64 fails { Invalid } {
+    if doc.collection == (request.scope == "variant") {
+        for i in 0..doc.entries.len() {
+            if doc.entries[i].name == request.variant { return i }
+        }
+    }
+    fail problem("E_TARGET", ("scope", "${request.scope}:${request.variant}"), "select a target from schema RECIPE --json", [])
+}
+
+priv fn edit(args: Vec<str>, params: Vec<Parameter>) -> Candidate needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let request = edit_request(args)?
+    let path = args[1]
+    let source = source_text(path)?
+    let refs: Map<str, str> = Map.new()
+    let doc = resolve_document(path, source, params, mut refs)?
+    let current = revision(source, refs)?
+    if current != request.revision {
+        fail problem("E_REVISION", ("revision", request.revision), "source or dependency changed; refresh schema RECIPE --json", [])
+    }
+    let entry = doc.entries[edit_target(doc, request)?]
+    for field in target_fields(entry, recipe(entry.fields, params)?, params)? {
+        if field.id != request.field { continue }
+        if !field.editable { fail problem("E_READ_ONLY", ("field", request.field), "not independently editable in this target", []) }
+        let candidate = patch_source(source, entry.trace.local, request)?
+        if candidate.len() > 65536 { fail problem("E_INPUT", ("bytes", "${candidate.len()}"), "edited source exceeds 65536 bytes", []) }
+        let result = resolve_document(path, candidate, params, mut refs)?
+        let selected = result.entries[edit_target(result, request)?]
+        return Candidate { version: VERSION, previous_revision: current, revision: revision(candidate, refs)?,
+            scope: request.scope, variant: request.variant, field: request.field, source: candidate, recipe: selected.full.clone() }
+    }
+    fail problem("E_UNKNOWN", ("field", request.field), "expected a field id from schema RECIPE --json", [])
+}

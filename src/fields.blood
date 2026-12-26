@@ -65,7 +65,7 @@ priv struct Target {
 
 @derive(std.Json)
 priv struct FieldReport {
-    schema: str = "fiber/fields/1", version: str, source: str, targets: Vec<Target>
+    schema: str = "fiber/fields/1", version: str, source: str, revision: str, targets: Vec<Target>
 }
 
 priv fn describe_field(p: Parameter, role: str, e: Entry, r: Recipe) -> Field fails { Invalid } {
@@ -78,7 +78,7 @@ priv fn describe_field(p: Parameter, role: str, e: Entry, r: Recipe) -> Field fa
     if !inherits.is_empty() { value = token(e.fields, inherits)? }
 
     let editable = true
-    if key == "palette" { editable = e.name.is_empty() }
+    if key == "palette" { editable = false }
     if key == "group" || key == "color_mode" { editable = e.trace.local.contains("color") }
     // A dye only pins the slots it writes in this target, not inherited
     // colors or the group labels inferred before recoloring.
@@ -92,20 +92,25 @@ priv fn describe_field(p: Parameter, role: str, e: Entry, r: Recipe) -> Field fa
         bounds: field_bounds(p, r), editable, effective: value, written: e.trace.local.lookup(key), origin, inherits }
 }
 
-priv fn field_report(path: str, doc: Document, params: Vec<Parameter>) -> FieldReport fails { Invalid } {
+priv fn target_fields(e: Entry, r: Recipe, params: Vec<Parameter>) -> Vec<Field> fails { Invalid } {
+    let fields: Vec<Field> = []
+    for p in controls() { fields.push(describe_field(p, "control", e, r)?) }
+    for p in color_parameters() { fields.push(describe_field(p, "color", e, r)?) }
+    for p in params {
+        if p.name != "sheen" { fields.push(describe_field(p, "parameter", e, r)?) }
+    }
+    fields
+}
+
+priv fn field_report(path: str, doc: Document, params: Vec<Parameter>, revision: str) -> FieldReport fails { Invalid } {
     let targets: Vec<Target> = []
     let scope = if doc.collection { "variant" } else { "recipe" }
     for e in doc.entries {
         let r = recipe(e.fields, params)?
-        let fields: Vec<Field> = []
-        for p in controls() { fields.push(describe_field(p, "control", e, r)?) }
-        for p in color_parameters() { fields.push(describe_field(p, "color", e, r)?) }
-        for p in params {
-            if p.name != "sheen" { fields.push(describe_field(p, "parameter", e, r)?) }
-        }
+        let fields = target_fields(e, r, params)?
         let derived = Derived { warp_pitch_mm: r.tile_mm / r.threads.to_f64(), weft_pitch_mm: r.tile_mm / r.horizontal.count.to_f64(),
             minimum_pixels: minimum_size(r), weave: std.text.join(r.rows, "/") }
         targets.push(Target { scope: scope.clone(), variant: e.name.clone(), fields, derived })
     }
-    FieldReport { version: VERSION, source: path.clone(), targets }
+    FieldReport { version: VERSION, source: path.clone(), revision: revision.clone(), targets }
 }

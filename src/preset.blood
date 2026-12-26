@@ -51,14 +51,22 @@ priv fn overlay(mut target: Map<str, str>, overrides: Map<str, str>) fails { Inv
     for key in overrides.keys_view() { target.insert(key.clone(), token(overrides, key)?) }
 }
 
-priv fn preset_layer(owner: str, name: str, params: Vec<Parameter>) -> Parsed needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+// Reuse exactly the same preset and palette bytes when validating an edit.
+priv fn reference_text(path: str, mut refs: Map<str, str>) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    if refs.lookup(path) is .Some(text) { return text }
+    let text = source_text(path)?
+    refs.insert(path.clone(), text.clone())
+    text
+}
+
+priv fn preset_layer(owner: str, name: str, params: Vec<Parameter>, mut refs: Map<str, str>) -> Parsed needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
     if fabrics().contains(name) { return parse(fabric(name), "extends", params, 0)? }
     if !name.ends_with(".preset") {
         fail problem("E_PRESET", ("preset", name.clone()), "expected a built-in name or .preset file", fabrics())
     }
     let path = std.path.join(std.path.parent(owner) ?? "", name)
-    let layer = parse(source_text(path)?, "extends", params, 0)?
-    let names = file_colors(path, mut layer.values)?
+    let layer = parse(reference_text(path, mut refs)?, "extends", params, 0)?
+    let names = file_colors(path, mut layer.values, mut refs)?
     substitute(mut layer.values, names)?
     layer
 }
@@ -68,7 +76,7 @@ priv fn preset_name(owner: str, name: str) -> str {
 }
 
 // A recipe selects a preset; only the preset may select one parent. No recursion.
-priv fn preset(owner: str, name: str, params: Vec<Parameter>, mut trace: Trace) -> Map<str, str> needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+priv fn preset(owner: str, name: str, params: Vec<Parameter>, mut trace: Trace, mut refs: Map<str, str>) -> Map<str, str> needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
     let fields: Map<str, str> = Map.new()
     for p in params { fields.insert(p.name.clone(), p.default_value.clone()) }
     if name.is_empty() { return fields }
@@ -77,12 +85,12 @@ priv fn preset(owner: str, name: str, params: Vec<Parameter>, mut trace: Trace) 
         return fields
     }
     let path = preset_name(owner, name)
-    let child = preset_layer(owner, name, params)?
+    let child = preset_layer(owner, name, params, mut refs)?
     if child.values.remove("extends") is .Some(base) {
         if base == "linen" {
             linen_origin(mut trace, "parent", params)
         } else {
-            let parent = preset_layer(path, base, params)?
+            let parent = preset_layer(path, base, params, mut refs)?
             if parent.values.contains("extends") {
                 fail problem("E_INHERITANCE", ("extends", base), "only one level of preset inheritance allowed; parent must not extend a preset", ["linen"])
             }

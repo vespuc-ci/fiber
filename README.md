@@ -112,7 +112,26 @@ The executable is `out/csfiber` (shown as `./out/csfiber` above). Exit codes are
 - Join `fields[].id` to `name` in the general schema for choices, rules and help. `role` distinguishes `control`, `color` and technical `parameter`. `sheen` appears only once, as a control. `effective` is text, including for seeds. An unspecified control with no single numeric value reads `inherit`; inspect the affected parameters for their actual values. `color` is the requested sRGB target, not the resulting yarn colors.
 - `written` is the local `{value, span}` or `null` if that key was not written in the target. `origin` identifies the winning definition: `scope` (`default`, `parent`, `preset`, `recipe`, `header` or `variant`), `name` (file, built-in or variant), `key`, original `value` and `span`. A control or dye can supply another key. Spans are zero-based, half-open UTF-8 byte ranges of the value **in the original file** (`source` for a variant), or `[]` for built-ins and defaults. They are not edit instructions. With `preset = linen`, `threads` is `"48"` from preset `linen`, with no local assignment. Without a preset it comes from `default`.
 - For a zero weft override, `inherits` names the field supplying the effective value; otherwise it is empty. `bounds` describes the effective numeric range, including pitch-dependent diameters and active loop and fiber limits. `[]` means no numeric range is supplied. Whole repeats and other coupled rules still require validation. `derived` reports pitches, the resolved weave mask and minimum bake size.
-- `editable` indicates whether a local assignment can be targeted independently, not permission to change the origin. For example, a variant cannot assign `palette`, and a local dye controls its selected yarn colors. No command here writes an override.
+- `editable` indicates whether a local assignment can be targeted independently, not permission to change the origin. For example, a variant cannot assign `palette`, and a local dye controls its selected yarn colors.
+
+### Edit one field without overwriting the original
+
+`edit` validates the whole candidate and prints `fiber/edit/1` JSON without writing files. This example uses `jq` to recolor only `lagoon`, leaving `twill` and the shared palette unchanged. For a single recipe, use `--scope recipe` without `--variant`.
+
+```sh
+src=examples/collection.fiber
+rev=$(./out/csfiber schema "$src" --json | jq -er .revision)
+candidate=$(./out/csfiber edit "$src" --revision "$rev" \
+  --scope variant --variant lagoon --field color --value '#9D3724') &&
+dir=$(mktemp -d out/edit.XXXXXX) &&
+cp -R examples/palettes "$dir/" &&
+printf '%s' "$candidate" | jq -ej .source > "$dir/collection.fiber" &&
+./out/csfiber check "$dir/collection.fiber" 512
+```
+
+Save `source` in a fresh directory with all referenced files at the same relative paths. `jq -j` adds no newline. Fiber replaces only the local value or inserts an override after the target’s last assignment, preserving comments, other settings, CRLF and any missing final newline. `recipe` is the expanded standalone material for the selected target only. Run `check` and `bake` before publishing.
+
+`previous_revision` is the opaque token you supplied; `revision` belongs to the candidate. If the source or a referenced file changes, refresh `schema RECIPE --json` and review the target before retrying (`E_REVISION`). Wrong targets, unknown or read-only fields, file reference changes, empty or multiline values, and invalid or oversized candidates also exit 2 with JSON on stderr and no candidate.
 
 ## Export profiles and output contract
 
