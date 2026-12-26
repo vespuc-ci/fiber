@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
 
 permissions:
@@ -11,7 +11,7 @@ permissions:
 jobs:
   source:
     if: github.event_name != 'push' || !github.event.deleted
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
@@ -78,12 +78,12 @@ jobs:
 
       - name: Build with Blood 0.0.22
         run: |
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = x86_64
           sdk=$(mktemp -d "$RUNNER_TEMP/blood.XXXXXX")
           curl --fail --silent --show-error --location --retry 2 \
-            https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-macos-arm64.tar.gz \
+            https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz \
             -o "$sdk/blood.tgz"
-          (cd "$sdk" && printf '%s  blood.tgz\n' c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 | shasum -a 256 -c -)
+          (cd "$sdk" && printf '%s  blood.tgz\n' f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b | shasum -a 256 -c -)
           tar -xzf "$sdk/blood.tgz" -C "$sdk"
           export PATH="$sdk:$PATH"
           mkdir -p out
@@ -121,6 +121,10 @@ jobs:
           ./out/csfiber preview out/fixed.fiber out/preview > out/preview.json
           ./out/csfiber bake out/fixed.fiber out/fixed 512 --profile layered > out/fixed-bake.json
           ./out/csfiber quality out/fixed > out/fixed-quality.json
+          for surface in walnut painted-metal mineral; do
+            ./out/csfiber surface bake "examples/$surface.fiber" "out/$surface" 256 > "out/$surface.json"
+            ./out/csfiber surface quality "out/$surface" | grep -F '"verified_maps":6'
+          done
           python3 -I - <<'PYEOF'
           import json, struct
           from pathlib import Path
