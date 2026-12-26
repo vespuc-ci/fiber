@@ -108,7 +108,7 @@ jobs:
           EOF
           ./out/csfiber bake out/tweed.fiber out/tweed 2048 --profile layered > out/tweed-bake.json
           ./out/csfiber quality out/tweed > out/tweed-quality.json
-          test "$(./out/csfiber --version)" = "0.3.0-m6d"
+          test "$(./out/csfiber --version)" = "0.3.0-m6d-fa5.dev"
           ./out/csfiber describe threads --json > out/describe.json
           ./out/csfiber check examples/linen.fiber 512 --profile layered > out/check.json
           printf 'preset = linen\nthreads = 999\n' > out/bad.fiber
