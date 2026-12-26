@@ -1,144 +1,218 @@
 namespace fiber
 
-// Authoring layers are not texture descriptors. The finish uses the complement
-// of the structure mask; neither finish intensity nor source revision seeds it.
+// Discovery, lock policy and the replay recipe use the same family-specific list.
+@derive(std.Json)
+priv struct SurfaceField {
+    id: str, kind: str = "number", unit: str, default_value: str, effective: str = "",
+    bounds: Vec<f64> = [], choices: Vec<str> = [], changes_mask: bool = false
+}
+
 @derive(std.Json)
 priv struct MaterialLayer {
-    id: str, mask: str, invert: bool, locked: bool, channels: Vec<str>, field: str
+    id: str, mask: str, invert: bool, locked: bool, channels: Vec<str>, field: str, fields: Vec<str>
 }
 
 @derive(std.Json)
 priv struct SurfacePlan {
     schema: str = "fiber/surface/1", version: str, family: str, seed: str,
     finish: f64, pixels: u64, baked: bool, revision: str,
+    tile_mm: f64, height_scale_mm: f64, fields: Vec<SurfaceField>,
     material_layers: Vec<MaterialLayer>, layers: Vec<Layer>
 }
 
 priv struct FinishRecipe {
     family: str, detail: str, control: str, seed: u64, locked: bool, amount: f64,
-    local: Map<str, Literal>, full: str
+    base: Color, tile_mm: f64, height_scale_mm: f64,
+    grain_mm: f64, grain_flow: f64, scratch_density: f64, pore_depth_mm: f64,
+    fields: Vec<SurfaceField>, local: Map<str, Literal>, full: str
 }
 
 priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
-    let keys: Vec<str> = ["seed", "mask_locked", "varnish", "paint", "polish"]
-    let params: Vec<Parameter> = []
-    for key in keys { params.push(ratio(key, "", "", [], "")) }
-    let parsed = parse(source, "family", params, 0)?
+    let parsed = assignments(source, [], 0, "family = walnut")?
     let family = parsed.values.lookup("family") ?? ""
-    let (detail, control) = match family {
-        "walnut" => ("grain", "varnish"),
-        "painted_metal" => ("scratches", "paint"),
-        "mineral" => ("pores", "polish"),
+    let (detail, control, tint) = match family {
+        "walnut" => ("grain", "varnish", "75452E"),
+        "painted_metal" => ("scratches", "paint", "347397"),
+        "mineral" => ("pores", "polish", "B8B2A6"),
         _ => fail problem("E_FAMILY", ("family", family), "choose a surface family", ["walnut", "painted_metal", "mineral"]),
     }
-    let allowed: Vec<str> = ["family", "seed", "mask_locked", control.clone()]
-    for key in parsed.values.keys_view() {
-        if !allowed.contains(key) { fail problem("E_UNKNOWN", ("field", key.clone()), "not a field of $family", allowed) }
+    let fields: Vec<SurfaceField> = [
+        SurfaceField { id: "seed", kind: "u64", unit: "integer", default_value: "42", changes_mask: true },
+        SurfaceField { id: "mask_locked", kind: "boolean", unit: "flag", default_value: "true", choices: ["true", "false"] },
+        SurfaceField { id: "tile_mm", unit: "mm", default_value: "100", bounds: [50.0,1000.0], changes_mask: true },
+        SurfaceField { id: "color", kind: "RRGGBB", unit: "sRGB", default_value: tint },
+        SurfaceField { id: control.clone(), unit: "ratio", default_value: "0.5", bounds: [0.0,1.0] }
+    ]
+    if family == "walnut" {
+        fields.push(SurfaceField { id: "grain_mm", unit: "mm", default_value: "5.5", bounds: [2.0,16.0], changes_mask: true })
+        fields.push(SurfaceField { id: "grain_flow", unit: "ratio", default_value: "0.7", bounds: [0.0,1.0], changes_mask: true })
+    } else if family == "painted_metal" {
+        fields.push(SurfaceField { id: "scratch_density", unit: "ratio", default_value: "0.45", bounds: [0.0,1.0], changes_mask: true })
+    } else {
+        fields.push(SurfaceField { id: "pore_depth_mm", unit: "mm", default_value: "0.32", bounds: [0.0,1.0] })
     }
-    let lock = parsed.values.lookup("mask_locked") ?? "true"
-    if lock != "true" && lock != "false" { fail problem("E_VALUE", ("mask_locked", lock), "expected a boolean", ["true", "false"]) }
-    let seed = integer("seed", parsed.values.lookup("seed") ?? "42")?
-    let raw = parsed.values.lookup(control) ?? "0.5"
-    let amount = decimal(control, raw)?
-    if amount < 0.0 || amount > 1.0 { fail problem("E_RANGE", (control, raw), "expected 0..1", []) }
-    let full = "family = $family\nseed = $seed\nmask_locked = $lock\n$control = $raw\n"
+    let allowed: Vec<str> = ["family"]
+    for f in fields { allowed.push(f.id.clone()) }
+    for key in parsed.values.keys_view() {
+        if !allowed.contains(key) { fail problem("E_UNKNOWN", (key.clone(), token(parsed.values,key)?), "not a field of $family", allowed) }
+    }
+    let full = "family = $family\n"
+    let numbers: Map<str, f64> = Map.new()
+    let seed: u64 = 0
+    let locked = false
+    let base = Color { r: 0.0, g: 0.0, b: 0.0 }
+    for f in mut fields {
+        let raw = parsed.values.lookup(f.id) ?? f.default_value.clone()
+        if f.kind == "number" {
+            let x = decimal(f.id,raw) catch {
+                Invalid { diagnostic, .. } => fail problem(diagnostic.code, (f.id.clone(),raw), diagnostic.rule, [f.default_value.clone()])
+            }
+            if x < f.bounds[0] || x > f.bounds[1] {
+                let error = problem("E_RANGE", (f.id.clone(),raw), "expected ${f.bounds[0]}..${f.bounds[1]} ${f.unit}", [f.default_value.clone()])
+                error.diagnostic.bounds = f.bounds.clone()
+                fail error
+            }
+            numbers.insert(f.id.clone(),x)
+        } else if f.id == "seed" {
+            seed = integer(f.id,raw) catch {
+                Invalid { diagnostic, .. } => fail problem(diagnostic.code, (f.id.clone(),raw), diagnostic.rule, [f.default_value.clone()])
+            }
+        } else if f.id == "color" {
+            let hex = if raw.starts_with("#") { raw[1..raw.len()].clone() } else { raw.clone() }
+            base = color(f.id,hex) catch {
+                Invalid { .. } => fail problem("E_COLOR", (f.id.clone(),raw), "expected six sRGB hex digits", [f.default_value.clone()])
+            }
+        } else if !f.choices.contains(raw) {
+            fail problem("E_VALUE", (f.id.clone(),raw), "expected a boolean", f.choices.clone())
+        } else { locked = raw == "true" }
+        full.push("${f.id} = $raw\n")
+        f.effective = raw
+    }
     if full.len() > 65536 { fail problem("E_INPUT", ("bytes", "${full.len()}"), "expanded recipe exceeds 65536 bytes", []) }
-    FinishRecipe { family, detail, control, seed, locked: lock == "true", amount, local: parsed.literals, full }
+    let scale = if family == "mineral" { 1.25 } else { 0.4 }
+    let amount = numbers.lookup(control) ?? 0.0
+    FinishRecipe { family, detail, control, seed, locked, base, height_scale_mm: scale,
+        tile_mm: numbers.lookup("tile_mm") ?? 0.0, amount,
+        grain_mm: numbers.lookup("grain_mm") ?? 0.0, grain_flow: numbers.lookup("grain_flow") ?? 0.0,
+        scratch_density: numbers.lookup("scratch_density") ?? 0.0, pore_depth_mm: numbers.lookup("pore_depth_mm") ?? 0.0,
+        fields, local: parsed.literals, full }
+}
+
+priv fn surface_revision(source: str) -> str fails { Invalid } {
+    let refs: Map<str, str> = Map.new()
+    revision("$VERSION\n$source",refs)?
 }
 
 priv fn finish_edit(source: str, r: FinishRecipe, request: Edit) -> Candidate fails { Invalid } {
-    let refs: Map<str, str> = Map.new()
-    let current = revision(source, refs)?
+    let current = surface_revision(source)?
     if current != request.revision { fail problem("E_REVISION", ("revision", request.revision.clone()), "refresh surface check", []) }
     if request.scope != "recipe" { fail problem("E_TARGET", ("scope", request.scope.clone()), "single surface only", ["recipe"]) }
-    if request.field != r.control && request.field != "seed" && request.field != "mask_locked" {
-        fail problem("E_READ_ONLY", ("field", request.field.clone()), "choose a layer field or mask_locked", [r.control.clone(), "seed", "mask_locked"])
+    let allowed: Vec<str> = []
+    for f in r.fields { allowed.push(f.id.clone()) }
+    if !allowed.contains(request.field) {
+        fail problem("E_READ_ONLY", (request.field.clone(), request.value.clone()), "choose a field of ${r.family}", allowed)
     }
     let candidate = patch_source(source, r.local, request)?
     if candidate.len() > 65536 { fail problem("E_INPUT", ("bytes", "${candidate.len()}"), "edited source exceeds 65536 bytes", []) }
     let next = finish_recipe(candidate)?
-    // These are the only recipe inputs to the mask. Unlocking is a separate edit.
-    if r.locked && (r.family != next.family || r.seed != next.seed) {
-        fail problem("E_LOCKED", ("field", request.field.clone()), "${r.detail} mask is locked", [])
+    for f in r.fields {
+        if r.locked && f.changes_mask && f.id == request.field {
+            let changed = if f.id == "seed" { r.seed != next.seed } else { decimal(f.id,f.effective)? != decimal(f.id,request.value)? }
+            if changed { fail problem("E_LOCKED", (f.id.clone(), request.value.clone()), "${r.detail} mask is locked", ["mask_locked = false"]) }
+        }
     }
-    Candidate { version: VERSION, previous_revision: current, revision: revision(candidate, refs)?,
+    Candidate { version: VERSION, previous_revision: current, revision: surface_revision(candidate)?,
         scope: "recipe", variant: "", field: request.field.clone(), source: candidate, recipe: next.full }
 }
 
 priv fn surface_plan(r: FinishRecipe, source: str, n: u64, baked: bool) -> SurfacePlan fails { Invalid } {
     if n < 128 || n > 2048 { fail size_error(n,128,2048,"recipe","","expected 128..2048 pixels",[]) }
     let mask = "${r.detail}.png"
-    let channels: Vec<str> = ["base_color", "roughness"]
-    if r.family == "painted_metal" { channels.push("metallic") }
+    let mm = r.tile_mm
+    let channels: Vec<str> = ["base_color", "roughness", "height_mm", "normal"]
+    let metal = r.family == "painted_metal"
+    if metal { channels.push("metallic") }
+    let structure: Vec<str> = []
+    for f in r.fields {
+        if f.changes_mask || f.id == "pore_depth_mm" { structure.push(f.id.clone()) }
+    }
     let stack: Vec<MaterialLayer> = [
-        MaterialLayer { id: r.detail.clone(), mask: mask.clone(), invert: false, locked: r.locked, field: "seed", channels },
-        MaterialLayer { id: r.control.clone(), mask: mask.clone(), invert: true, locked: false, field: r.control.clone(), channels: ["base_color", "roughness"] }
+        MaterialLayer { id: r.detail.clone(), mask: mask.clone(), invert: false, locked: r.locked, field: "seed", fields: structure, channels },
+        MaterialLayer { id: r.control.clone(), mask: if metal { mask.clone() } else { "" }, invert: metal, locked: false,
+            field: r.control.clone(), fields: ["color", r.control.clone()], channels: ["base_color", "roughness"] }
     ]
     let maps: Vec<Layer> = [
-        Layer { role: "mask", file: mask, purpose: "coverage", pixels: n, repeat_mm: 100.0, compose: "authoring_only" },
-        Layer { role: "surface", file: "albedo.png", purpose: "base_color", pixels: n, repeat_mm: 100.0, color_space: "sRGB", compose: "set" },
-        Layer { role: "surface", file: "roughness.png", purpose: "roughness", pixels: n, repeat_mm: 100.0, compose: "set" },
-        Layer { role: "surface", file: "metallic.png", purpose: "metallic", pixels: n, repeat_mm: 100.0, compose: "set" }
+        Layer { role: "mask", file: mask, purpose: "coverage", pixels: n, repeat_mm: mm, compose: "authoring_only" },
+        Layer { role: "surface", file: "albedo.png", purpose: "base_color", pixels: n, repeat_mm: mm, color_space: "sRGB", compose: "set" },
+        Layer { role: "surface", file: "roughness.png", purpose: "roughness", pixels: n, repeat_mm: mm, compose: "set" },
+        Layer { role: "surface", file: "metallic.png", purpose: "metallic", pixels: n, repeat_mm: mm, compose: "set" },
+        Layer { role: "surface", file: "height.png", purpose: "height_mm", pixels: n, repeat_mm: mm, bits: 16, compose: "alternative_to_normal", scale: r.height_scale_mm },
+        Layer { role: "surface", file: "normal.png", purpose: "normal", pixels: n, repeat_mm: mm, compose: "tangent_opengl_y_plus" }
     ]
-    let refs: Map<str, str> = Map.new()
-    SurfacePlan { version: VERSION, family: r.family.clone(), seed: "${r.seed}", finish: r.amount,
-        pixels: n, baked, revision: revision(source, refs)?, material_layers: stack, layers: maps }
+    SurfacePlan { version: VERSION, family: r.family.clone(), seed: "${r.seed}", finish: r.amount, tile_mm: mm,
+        height_scale_mm: r.height_scale_mm, fields: r.fields.clone(), pixels: n, baked, revision: surface_revision(source)?, material_layers: stack, layers: maps }
 }
 
-// Periodic coordinates in a 100 mm tile. Cell features taper to zero before
-// reaching cell borders; the walnut phase bends smoothly along the grain.
-priv fn detail_mask(r: FinishRecipe, u: f64, v: f64) -> u8 {
-    if r.family == "walnut" {
-        let phase = 20.0 + 17.0*u + 0.9*noise(r.seed, v*4.0, 4) + 0.3*noise(r.seed ^ 7, u*6.0, 6)
-        let ring = 1.0 - std.f64.abs(2.0*frac(phase)-1.0)
-        return quantize(smooth(ring*ring) * (0.8 + 0.2*noise(r.seed ^ 19, u*83.0, 83)))
+@derive(Copy)
+priv struct SurfacePoint { mask: f64, dye: Color, roughness: f64, metallic: f64, height_mm: f64 }
+
+priv fn sample_surface(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    match r.family {
+        "walnut" => wood_point(r,u,v),
+        "painted_metal" => metal_point(r,u,v),
+        _ => mineral_point(r,u,v),
     }
-    let metal = r.family == "painted_metal"
-    let x = u * (if metal { 5.0 } else { 23.0 })
-    let y = v * (if metal { 13.0 } else { 23.0 })
-    let cell = std.f64.floor(y).to_u64()*32 + std.f64.floor(x).to_u64()
-    let dx = frac(x) - 0.5 - 0.1*jitter(r.seed,cell)
-    let dy = frac(y) - 0.5 - 0.2*jitter(r.seed ^ 11,cell)
-    let size = jitter(r.seed ^ 29,cell)
-    if metal {
-        let edge = std.f64.abs(dy - dx*0.45*jitter(r.seed ^ 37,cell))
-        return quantize((1.0 - edge/0.085) * std.f64.clamp((0.3 + 0.09*size - std.f64.abs(dx))*20.0,0.0,1.0))
-    }
-    let radius = 0.17 + 0.09*size
-    quantize(1.0 - (dx*dx + dy*dy)/(radius*radius))
 }
 
+// Four subpixel samples, in linear light and millimetres. Normals are a
+// second pass over the quantized height plane, never an independent texture.
 priv fn surface_rows(r: FinishRecipe, n: u64) -> Vec<Vec<u8>> {
-    let mask = std.bytes.Bytes.new()
-    let rgb = std.bytes.Bytes.new()
-    let rough = std.bytes.Bytes.new()
-    let metallic = std.bytes.Bytes.new()
-    let metal = r.family == "painted_metal"
-    let base = match r.family {
-        "walnut" => Color { r: 0.34, g: 0.14, b: 0.052 },
-        "painted_metal" => Color { r: 0.035, g: 0.23, b: 0.41 },
-        _ => Color { r: 0.57, g: 0.51, b: 0.42 },
-    }
-    let tint = 1.0 - 0.45*r.amount
-    let exposed = if metal { 0.65 } else { 0.018 }
+    let mask = std.bytes.Bytes.with_capacity(n*(n+1))
+    let rgb = std.bytes.Bytes.with_capacity(n*(3*n+1))
+    let rough = std.bytes.Bytes.with_capacity(n*(n+1))
+    let metallic = std.bytes.Bytes.with_capacity(n*(n+1))
+    let disp = std.bytes.Bytes.with_capacity(n*(2*n+1))
+    let heights: Vec<u16> = Vec.with_capacity(n*n)
     for y in 0..n {
         mask.push_byte(0)
         rgb.push_byte(0)
         rough.push_byte(0)
         metallic.push_byte(0)
+        disp.push_byte(0)
         for x in 0..n {
-            let b = detail_mask(r, (x.to_f64()+0.5)/n.to_f64(), (y.to_f64()+0.5)/n.to_f64())
-            let coverage = b.to_f64()/255.0
-            mask.push_byte(b)
-            rgb.push_byte(srgb(mix(base.r*tint, exposed, coverage)))
-            rgb.push_byte(srgb(mix(base.g*tint, exposed, coverage)))
-            rgb.push_byte(srgb(mix(base.b*tint, exposed, coverage)))
-            rough.push_byte(quantize(mix(0.82 - 0.65*r.amount, 0.92, coverage)))
-            metallic.push_byte(if metal { b } else { 0 })
+            let total = SurfacePoint { mask: 0.0, dye: Color { r: 0.0, g: 0.0, b: 0.0 }, roughness: 0.0, metallic: 0.0, height_mm: 0.0 }
+            for i in 0..4 {
+                let u = (x.to_f64()+0.25+0.5*(i%2).to_f64())/n.to_f64()
+                let v = (y.to_f64()+0.25+0.5*(i/2).to_f64())/n.to_f64()
+                let p = sample_surface(r,u,v)
+                total.mask += p.mask
+                total.dye.r += p.dye.r
+                total.dye.g += p.dye.g
+                total.dye.b += p.dye.b
+                total.roughness += p.roughness
+                total.metallic += p.metallic
+                total.height_mm += p.height_mm
+            }
+            mask.push_byte(quantize(total.mask*0.25))
+            rgb.push_byte(srgb(total.dye.r*0.25))
+            rgb.push_byte(srgb(total.dye.g*0.25))
+            rgb.push_byte(srgb(total.dye.b*0.25))
+            rough.push_byte(quantize(total.roughness*0.25))
+            metallic.push_byte(quantize(total.metallic*0.25))
+            let code = (std.f64.clamp(total.height_mm*0.25/r.height_scale_mm,0.0,1.0)*65535.0+0.5).to_u16()
+            disp.push_u16_be(code)
+            heights.push(code)
         }
     }
+    let normal = std.bytes.Bytes.with_capacity(n*(3*n+1))
+    let slope = r.height_scale_mm * n.to_f64() / (2.0 * r.tile_mm * 65535.0)
+    for y in 0..n {
+        normal.push_byte(0)
+        for x in 0..n { write_normal(mut normal,heights.view_of(),n,x,y,slope) }
+    }
     [std.bytes.Bytes.into_vec(move mask), std.bytes.Bytes.into_vec(move rgb),
-        std.bytes.Bytes.into_vec(move rough), std.bytes.Bytes.into_vec(move metallic)]
+        std.bytes.Bytes.into_vec(move rough), std.bytes.Bytes.into_vec(move metallic),
+        std.bytes.Bytes.into_vec(move disp), std.bytes.Bytes.into_vec(move normal)]
 }
 
 // Rebuild the expected inventory before reading any paths from a saved plan.
@@ -185,7 +259,7 @@ priv fn surface_command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Inva
         let rows = surface_rows(r,n)
         for i in 0..plan.layers.len() {
             let layer = plan.layers[i]
-            png(std.path.join(dir,layer.file),n,8,layer.file == "albedo.png",rows[i].view_of())?
+            png(std.path.join(dir,layer.file),n,layer.bits.to_u8(),layer.file == "albedo.png" || layer.file == "normal.png",rows[i].view_of())?
         }
         let quality = surface_quality(dir,plan,rows)?
         save_recipe(dir,source,r.full)?

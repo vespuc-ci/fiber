@@ -1,12 +1,12 @@
 # Corpus Fiber
 
-Corpus Fiber is an offline baker that turns a small woven-cloth recipe into a tileable PBR map set.
+Corpus Fiber is an offline baker that turns a short cloth or surface recipe into a tileable PBR map set.
 
 ![Close-up of blue-green and honey yarns crossing in a herringbone weave on folded cloth.](https://media.vespuc.ci/v1/fiber/herringbone.jpg)
 
 *Herringbone wool. A Blender close-up uses the 2048 × 2048 maps from the recipe below. The 16-bit height map gives the twisted strands their relief.*
 
-It targets opaque woven upholstery and writes an analytic height field — backing, yarns, loops and bundle microdetail — with no network access, account, renderer, GPU, model weights or language runtime beyond the Blood standard library. The maps are appearance estimates for the engine version that produced them, not physical measurements, and Fiber is not a textile production simulator or a validated replacement for a DCC. See [Scope and limits](#scope-and-limits).
+The cloth path targets opaque woven upholstery and writes an analytic height field — backing, yarns, loops and bundle microdetail — with no network access, account, renderer, GPU, model weights or language runtime beyond the Blood standard library. The maps are appearance estimates for the engine version that produced them, not physical measurements, and Fiber is not a textile production simulator or a validated replacement for a DCC. See [Scope and limits](#scope-and-limits).
 
 ## Quick Start
 
@@ -57,6 +57,42 @@ Only `albedo.png` changes. All nine other maps, including `normal.png` and `heig
 
 *Petrol warp on the left, rust on the right. Both chairs use the same 40 mm weave repeat. The furniture and close-ups were rendered in Blender.*
 
+## Procedural surfaces
+
+Use `surface` for a single material without a weave or preset. Each example is a complete one-line recipe. `surface check` reports only that family's editable `fields` with effective values, defaults, units, limits and `changes_mask`. SIZE is 128–2048 px, default 512.
+
+| Example | Recipe | Color (sRGB) | Additional settings and defaults | Example edit |
+| --- | --- | --- | --- | --- |
+| [American walnut](examples/walnut.fiber) | `family = walnut` | `75452E` | `grain_mm = 5.5` (2–16 mm), `grain_flow = 0.7`, `varnish = 0.5` | `varnish = 0.85` changes only roughness |
+| [Painted steel](examples/painted-metal.fiber) | `family = painted_metal` | `347397` | `scratch_density = 0.45`, `paint = 0.5` | `color = B54732` recolors paint, not exposed steel |
+| [Fine concrete](examples/mineral.fiber) | `family = mineral` | `B8B2A6` | `pore_depth_mm = 0.32` (0–1 mm), `polish = 0.5` | `pore_depth_mm = 0.75` changes height and normal, not pore locations |
+
+Ratios run from 0 to 1. `varnish`, `paint` and `polish` control the finish, not the tint. `color` accepts six hex digits with an optional leading `#`. `seed` is an unsigned 64-bit integer (42 by default). `tile_mm` sets the square repeat (50–1000 mm, default 100). A larger tile covers more material at the same nominal feature size. Increase pixel count to resolve fine features; resolution does not set their spacing. A seamless tile can still show recognizable repeats.
+
+```sh
+./out/csfiber surface check examples/walnut.fiber 512
+./out/csfiber surface bake examples/walnut.fiber out/walnut 512
+./out/csfiber surface quality out/walnut
+
+# Edit each original separately. jq is only used to read the CLI's JSON.
+change() {
+  src="examples/$1.fiber"
+  rev=$(./out/csfiber surface check "$src" | jq -er .revision) &&
+  result=$(./out/csfiber surface edit "$src" --revision "$rev" --scope recipe --field "$2" --value "$3") &&
+  printf '%s' "$result" | jq -ej .source > "out/$1-edited.fiber"
+}
+change walnut varnish 0.85
+change painted-metal color B54732
+change mineral pore_depth_mm 0.75
+./out/csfiber surface bake out/painted-metal-edited.fiber out/red-steel 512
+```
+
+Edits return a candidate without writing it. `mask_locked = true` protects placement: to change seed, repeat, grain or scratch density, first edit `mask_locked` to `false`, save the returned `source` and use its new revision. A stale revision fails with `E_REVISION`. The lock applies to `surface edit`, not to authoring a new file. `material_layers` groups the structure and finish controls; an empty mask means the whole tile. Only the paint layer uses the inverse of exposed steel coverage.
+
+Use `albedo.png` as sRGB and the other five maps as linear data. The family mask (`grain.png`, `scratches.png` or `pores.png`) is for editing; do not multiply it into the finished maps. `metallic.png` equals exposed coverage for steel and is zero otherwise. Use `roughness.png` and **either** OpenGL +Y `normal.png` **or** 16-bit `height.png` (normalized sample × `height_scale_mm`), not both at full strength. Normals use wrapped differences of the exported height. Repeat each map at the declared `repeat_mm`.
+
+`surface quality` rebuilds all six maps from the saved source and checks the manifest, standalone `recipe.fiber` and decoded PNG samples. To replay, bake `recipe.fiber` into a fresh directory at the same size with the same version. The maps repeat; the revision tracks source bytes and engine version, so expanding the original can change it.
+
 ## Automation
 
 After building, start with fresh paths. The input is one line: `preset = linen`. Ask `describe` about one setting or use `schema --json` for the full recipe schema. The client, not Fiber, changes `threads` back to 48.
@@ -78,7 +114,7 @@ Version is plain text. Read success JSON on stdout (exit 0). Invalid input retur
 
 ## Requirements and building
 
-Use Blood 0.0.22. The build has no package dependencies. The documented build was verified on macOS arm64. Other platforms are untested.
+Use Blood 0.0.22. The build has no package dependencies. The build has been exercised on macOS arm64 and Linux x86-64.
 
 The executable is `out/csfiber` (shown as `./out/csfiber` above). Exit codes are 0 for success, 1 for I/O errors (including `E_EXISTS`) and 2 for invalid input. `--help` and `--version` print human-readable text on stdout.
 
@@ -151,7 +187,7 @@ Save `source` in a fresh directory with all referenced files at the same relativ
 
 `previous_revision` is the opaque token you supplied; `revision` belongs to the candidate. If the source or a referenced file changes, refresh `schema RECIPE --json` and review the target before retrying (`E_REVISION`). Wrong targets, unknown or read-only fields, file reference changes, empty or multiline values, and invalid or oversized candidates also exit 2 with JSON on stderr and no candidate.
 
-## Export profiles and output contract
+## Cloth export profiles and output contract
 
 `check` and `bake` take `[SIZE] [--profile standard|layered]` last. Defaults are 1024 px and `standard`. Unknown profiles fail with `E_PROFILE`.
 
@@ -279,7 +315,7 @@ Start with the members of `examples/collection.fiber`. Keep `tile_mm` fixed when
 - `loopiness` controls the share of active paths (0 = off); `loop_yarn` chooses `warp`, `weft` or `both`.
 - Set `fiber_density = 0.8` for bundles (the default zero gives classic rendering). `fiber_width_mm` is nominal bundle spacing, not an individual hair diameter. `fiber_length_mm` is an approximate exposed run.
 
-## Material hookup
+## Cloth material hookup
 
 Set the UV repeat to the `tile_mm` recorded in the manifest, and use repeat wrapping. Assign `albedo.png` as **sRGB** base color; use **non-color / linear** sampling for everything else.
 
@@ -293,7 +329,7 @@ For Layered, compose with `linear_albedo * field_gain * fiber_gain`. Each gain i
 
 ## Scope and limits
 
-Fiber works on an independent-pitch square tile with analytic yarns, statistical microdetail and an opaque backing. Because the height field is analytic, it cannot represent air below a loop, true self-shadowing, loose fibers or a changed silhouette. Assess distance filtering, repetitions and realism on production geometry.
+The cloth model works on an independent-pitch square tile with analytic yarns, statistical microdetail and an opaque backing. Because the height field is analytic, it cannot represent air below a loop, true self-shadowing, loose fibers or a changed silhouette. Assess distance filtering, repetitions and realism on production geometry.
 
 ## License
 
