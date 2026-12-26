@@ -1,0 +1,8 @@
+# Recipe settings override the preset, regardless of line order.
+weave = herringbone
+preset = presets/indigo.preset
+seed = 83
+sheen = 0.24
+print = diamond
+ink = 9BAABB
+repeats = 6

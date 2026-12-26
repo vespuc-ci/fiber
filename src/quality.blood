@@ -1,0 +1,182 @@
+namespace fiber
+
+@derive(std.Json)
+priv struct MapStats {
+    file: str, min_sample: f64, max_sample: f64,
+    wrap_x: f64, wrap_y: f64, interior_x: f64, interior_y: f64,
+    max_normal_error: f64, warnings: Vec<str>
+}
+@derive(std.Json)
+priv struct Audit {
+    name: str, pixels: u64, pixels_per_yarn: f64, minimum_pixels: u64,
+    maps: Vec<MapStats>, warnings: Vec<str>
+}
+@derive(std.Json)
+priv struct Quality {
+    version: str, schema: str = "fiber/quality/1", profile: str, materials: Vec<Audit>, warnings: u64
+}
+
+priv fn png_error(file: str, rule: str) -> Invalid {
+    problem("E_PNG", ("map", file.clone()), rule, ["rebake into a new directory"])
+}
+
+// Deliberately narrow reader for png.blood's three chunks, not arbitrary PNGs.
+priv fn native_rows(path: str, layer: Layer, stride: u64) -> Vec<u8> needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let n = layer.pixels
+    let expected = stride*n
+    let stat = std.sys.Fs.stat(path)?
+    if !(stat.kind is .File) || stat.len > expected*2 + 4096 { fail png_error(path,"unexpected file type or length") }
+    let data = std.sys.Fs.read(path)?
+    let b = data.view_of()
+    if b.len() < 57 || std.bytes.load_u32_be(b,0) != 0x89504e47 || std.bytes.load_u32_be(b,4) != 0x0d0a1a0a {
+        fail png_error(path,"invalid PNG header")
+    }
+    let size = std.bytes.load_u32_be(b,33).to_u64()
+    let rgb = layer.file == "albedo.png" || layer.file == "normal.png"
+    if size+57 != b.len() || std.bytes.load_u32_be(b,8) != 13 || std.bytes.load_u32_be(b,12) != 0x49484452 ||
+        std.bytes.load_u32_be(b,37) != 0x49444154 || std.bytes.load_u32_be(b,45+size) != 0 || std.bytes.load_u32_be(b,49+size) != 0x49454e44 {
+        fail png_error(path,"expected native IHDR, IDAT and IEND")
+    }
+    if std.bytes.load_u32_be(b,16).to_u64() != n || std.bytes.load_u32_be(b,20).to_u64() != n ||
+        b[24] != layer.bits.to_u8() || b[25] != (if rgb { 2 } else { 0 }) || b[26] != 0 || b[27] != 0 || b[28] != 0 {
+        fail png_error(path,"dimensions, format or bit depth disagree with layer")
+    }
+    if std.hash.crc32(b[12..29]) != std.bytes.load_u32_be(b,29) || std.hash.crc32(b[37..41+size]) != std.bytes.load_u32_be(b,41+size) ||
+        std.hash.crc32(b[49+size..53+size]) != std.bytes.load_u32_be(b,53+size) { fail png_error(path,"PNG checksum mismatch") }
+    let rows = std.compress.deflate.inflate_zlib(b[41..41+size], std.compress.deflate.Options { max_out: expected, size_hint: expected }) ?? []
+    if rows.len() != expected { fail png_error(path,"invalid compressed stream or wrong row count") }
+    rows
+}
+
+priv fn channel(data: [u8], i: u64, wide: bool) -> f64 {
+    if wide { std.bytes.load_u16_be(data,i).to_f64()/65535.0 } else { data[i].to_f64()/255.0 }
+}
+
+priv fn inspect_map(dir: str, layer: Layer) -> MapStats needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let n = layer.pixels
+    let normal = layer.file == "normal.png"
+    let channels: u64 = if normal || layer.file == "albedo.png" { 3 } else { 1 }
+    let wide = layer.bits == 16
+    let step: u64 = if wide { 2 } else { channels }
+    let stride = 1+n*step
+    let data = native_rows(std.path.join(dir,layer.file),layer,stride)?
+    let result = MapStats { file: layer.file.clone(), min_sample: 1.0, max_sample: 0.0, wrap_x: 0.0, wrap_y: 0.0,
+        interior_x: 0.0, interior_y: 0.0, max_normal_error: 0.0, warnings: [] }
+    for y in 0..n {
+        if data[y*stride] != 0 { fail png_error(layer.file,"expected unfiltered native rows") }
+        for x in 0..n {
+            let i = y*stride + 1 + x*step
+            if normal {
+                let a = data[i].to_f64()/127.5 - 1.0
+                let b = data[i+1].to_f64()/127.5 - 1.0
+                let c = data[i+2].to_f64()/127.5 - 1.0
+                let error = std.f64.abs(std.f64.sqrt(a*a + b*b + c*c)-1.0)
+                result.max_normal_error = std.f64.maximum(result.max_normal_error,error)
+                if c < 0.0 || error > 0.008 { fail problem("E_PBR", (layer.file.clone(),"$x,$y: $a $b $c"),"expected a unit tangent normal with nonnegative Z",[]) }
+            }
+            for ch in 0..channels {
+                let j = i+ch
+                let v = channel(data.view_of(),j,wide)
+                result.min_sample = std.f64.minimum(result.min_sample,v)
+                result.max_sample = std.f64.maximum(result.max_sample,v)
+                let left = if x == 0 { j+(n-1)*step } else { j-step }
+                let up = if y == 0 { j+(n-1)*stride } else { j-stride }
+                let dx = std.f64.abs(v-channel(data.view_of(),left,wide))
+                let dy = std.f64.abs(v-channel(data.view_of(),up,wide))
+                if x == 0 { result.wrap_x += dx } else { result.interior_x += dx }
+                if y == 0 { result.wrap_y += dy } else { result.interior_y += dy }
+            }
+        }
+    }
+    if layer.file == "metallic.png" && result.max_sample > 0.0 {
+        fail problem("E_PBR", (layer.file.clone(),"${result.max_sample}"),"cloth must be nonmetallic",["0"])
+    }
+    if layer.file == "axis.png" && result.min_sample == 0.0 {
+        fail problem("E_PBR", (layer.file.clone(),"0"),"signed axis must decode to -1..1",["128"])
+    }
+    let edge = (n*channels).to_f64()
+    let inside = edge*(n-1).to_f64()
+    result.wrap_x /= edge
+    result.wrap_y /= edge
+    result.interior_x /= inside
+    result.interior_y /= inside
+    // Edge texels are neighbors, not copies. Strong intentional stripes can
+    // also cross the cut: report outliers for inspection, never auto-repair.
+    if result.wrap_x > 3.5*result.interior_x + 0.03 { result.warnings.push("W_SEAM_X") }
+    if result.wrap_y > 3.5*result.interior_y + 0.03 { result.warnings.push("W_SEAM_Y") }
+    result
+}
+
+priv fn audit(dir: str, name: str, r: Recipe, n: u64) -> Audit needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    check_size(r,n,name)?
+    let result = Audit { name: name.clone(), pixels: n, pixels_per_yarn: n.to_f64()/density(r).to_f64(),
+        minimum_pixels: minimum_size(r), maps: [], warnings: [] }
+    if result.pixels_per_yarn < 24.0 && r.variation > 0.0 { result.warnings.push("W_FINE_DETAIL") }
+    if thin_loops(r,n,r.tile_mm) { result.warnings.push("W_LOOP_DETAIL") }
+    for layer in layers(r,n) { result.maps.push(inspect_map(dir,layer)?) }
+    result
+}
+
+priv fn quality_json(profile: str, materials: Vec<Audit>) -> str {
+    let warnings: u64 = 0
+    for entry in materials {
+        warnings += entry.warnings.len()
+        for item in entry.maps { warnings += item.warnings.len() }
+    }
+    std.json.encode(Quality { version: VERSION, profile: profile.clone(), materials: materials.clone(), warnings })
+}
+
+priv fn bad_manifest(dir: str) -> Invalid {
+    problem("E_MANIFEST", ("directory",dir.clone()), "expected a completed $VERSION bake with matching profile, layers and resolved recipe", ["bake"])
+}
+
+priv fn read_manifest(dir: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let file = std.path.join(dir,"manifest.json")
+    let stat = std.sys.Fs.stat(file)?
+    if !(stat.kind is .File) || stat.len > 1048576 { fail bad_manifest(dir) }
+    std.sys.Fs.read_text(file) catch {
+        std.Malformed { .. } => fail bad_manifest(dir),
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+    }
+}
+
+priv fn decode_report(raw: str, dir: str) -> Report fails { Invalid } {
+    std.json.decode<Report>(raw) catch { std.json.Bad { .. } => fail bad_manifest(dir) }
+}
+
+// Only derive paths from validated slugs and the built-in layer inventory.
+priv fn inspect_bake(dir: str, params: Vec<Parameter>) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let text = read_manifest(dir)?
+    let reports: Vec<Audit> = []
+    let group: Option<Collection> = try { .Some(std.json.decode<Collection>(text)?) } catch { std.json.Bad { .. } => .None }
+    let members: Vec<Member> = [Member { name: "", manifest: "manifest.json", recipe: "recipe.fiber", effective: Map.new() }]
+    let profile = ""
+    let pixels: u64 = 0
+    if group is .Some(c) {
+        if !c.baked || c.schema != "fiber/collection/1" || c.version != VERSION || c.variants.is_empty() || c.variants.len() > 64 { fail bad_manifest(dir) }
+        profile = c.profile.clone()
+        pixels = c.pixels
+        members = c.variants.clone()
+    }
+    let ids: Set<str> = Set.new()
+    let full = ""
+    for item in members {
+        let name = item.name
+        if group is .Some(_) && (!slug(name) || !ids.insert(name.clone()) || item.recipe != "$name/recipe.fiber" || item.manifest != "$name/manifest.json") { fail bad_manifest(dir) }
+        let folder = std.path.join(dir,name)
+        let report = if name.is_empty() { decode_report(text,dir)? } else { decode_report(read_manifest(folder)?,folder)? }
+        if name.is_empty() { profile = report.profile.clone(); pixels = report.pixels }
+        if (profile != "standard" && profile != "layered") || report.profile != profile || report.pixels != pixels || !report.baked || report.version != VERSION || report.schema != "fiber/1" { fail bad_manifest(folder) }
+        let r = recipe(report.effective,params)?
+        r.layered = profile == "layered"
+        let resolved = expanded(report.effective,params)?
+        if std.json.encode(report) != manifest(r,report.effective,pixels,profile,true) || source_text(std.path.join(folder,"recipe.fiber"))? != resolved { fail bad_manifest(folder) }
+        if !name.is_empty() {
+            if expanded(item.effective,params)? != resolved { fail bad_manifest(folder) }
+            full.push("[variant $name]\n$resolved\n")
+        }
+        reports.push(audit(folder,name,r,pixels)?)
+    }
+    if group is .Some(_) && source_text(std.path.join(dir,"recipe.fiber"))? != full { fail bad_manifest(dir) }
+    quality_json(profile,reports)
+}

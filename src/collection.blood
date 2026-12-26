@@ -1,0 +1,88 @@
+namespace fiber
+
+priv struct Entry { name: str, fields: Map<str, str>, full: str }
+priv struct Document { entries: Vec<Entry>, full: str, collection: bool, inherited_scale: Map<str, str> = Map.new() }
+
+// Section ids are also directory names, never paths supplied to the filesystem verbatim.
+priv fn document(path: str, source: str, params: Vec<Parameter>) -> Document needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let ids: Vec<str> = []
+    let blocks: Vec<str> = []
+    let block = ""
+    for raw in source.lines() {
+        let line = raw.trim()
+        if line.starts_with("#") || line.is_empty() { continue }
+        if !line.starts_with("[") { block.push("$line\n"); continue }
+        if !line.starts_with("[variant ") || !line.ends_with("]") {
+            fail problem("E_VARIANT", ("section", line), "expected [variant name]", ["[variant sage]"])
+        }
+        let id = line[9..line.len()-1].trim()
+        if !slug(id) || ids.contains(id) || ids.len() >= 64 {
+            fail problem("E_VARIANT", ("variant", id), "up to 64 unique names matching [a-z][a-z0-9_-]{0,47}", [])
+        }
+        ids.push(id)
+        blocks.push(block)
+        block = ""
+    }
+    blocks.push(block)
+    let header = if !ids.is_empty() && blocks[0].is_empty() { Map.new() } else { parse(blocks[0], "preset", params)? }
+    let name = header.remove("preset") ?? "linen"
+    let names = file_colors(path, mut header)?
+    substitute(mut header, names)?
+    let base = preset(path, name, params)?
+    let inherited_scale: Map<str, str> = Map.new()
+    if header.contains("coarseness") {
+        for key in scale_fields() { inherited_scale.insert(key.clone(), token(base,key)?) }
+    }
+    apply_settings(mut base, header)?
+    tint(mut base, params)?
+    let _ = recipe(base, params)?
+    if ids.is_empty() {
+        let full = expanded(base, params)?
+        return Document { collection: false, full: full.clone(), inherited_scale, entries: [Entry { name: "", fields: base, full }] }
+    }
+    let entries: Vec<Entry> = []
+    let full = ""
+    for i in 0..ids.len() {
+        let layer = parse(blocks[i + 1], "preset", params)?
+        if layer.contains("preset") || layer.contains("palette") {
+            fail problem("E_VARIANT", ("variant", ids[i].clone()), "preset and palette belong in the common header", [])
+        }
+        substitute(mut layer, names)?
+        let fields = base.clone()
+        apply_settings(mut fields, layer)?
+        tint(mut fields, params)?
+        let _ = recipe(fields, params)?
+        let text = expanded(fields, params)?
+        full.push("[variant ${ids[i]}]\n$text\n")
+        if full.len() > 65536 { fail problem("E_INPUT", ("expanded_bytes", "${full.len()}"), "expanded collection exceeds 65536 bytes", []) }
+        entries.push(Entry { name: ids[i].clone(), fields, full: text })
+    }
+    Document { entries, full, collection: true }
+}
+
+@derive(std.Json)
+priv struct Member { name: str, manifest: str, recipe: str, effective: Map<str, str> }
+@derive(std.Json)
+priv struct Collection {
+    schema: str = "fiber/collection/1", version: str, pixels: u64, profile: str, baked: bool,
+    source_file: str = "source.fiber", recipe_file: str = "recipe.fiber", variants: Vec<Member>
+}
+
+priv fn density(r: Recipe) -> u64 { std.num.max(r.threads, r.horizontal.count) }
+
+priv fn surface_minimum(r: Recipe) -> u64 {
+    let paths: u64 = if r.loopiness > 0.0 { std.f64.ceil(LOOP_MIN_PX*r.tile_mm/r.loop_size).to_u64() } else { 0 }
+    std.num.max(density(r)*4, paths)
+}
+
+priv fn minimum_size(r: Recipe) -> u64 {
+    let min_print: u64 = if r.pattern == "none" { 0 } else { r.repeats * 8 }
+    std.num.max(64, std.num.max(surface_minimum(r), min_print))
+}
+
+priv fn check_size(r: Recipe, n: u64, name: str) fails { Invalid } {
+    let minimum = minimum_size(r)
+    if n < minimum || n > 4096 {
+        fail problem("E_SIZE", ("SIZE", "$n"), "expected $minimum..4096 pixels for recipe $name", ["$minimum", "4096"])
+    }
+}

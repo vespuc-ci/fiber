@@ -1,0 +1,50 @@
+namespace fiber
+
+priv fn fabrics() -> Vec<str> { ["linen", "cotton", "denim", "canvas", "wool", "satin"] }
+
+// Built-ins use the same technical vocabulary as a portable preset. Linen is the M4 baseline.
+priv fn fabric(name: str) -> str {
+    match name {
+        "cotton" => "threads=80\ndiameter_mm=0.49\nwarp=E4DED2\nweft=EFE9DC\nvariation=0.47\nwidth_variation=0.32\ndrift=0.27\nslub=0.10\nfuzz=0.58\nsheen=0.15\nanisotropy=0.21\ncompression=0.42\nyarn_tone=0.27\nfiber_tone=0.40\nfield_tone=0.18",
+        "denim" => "weave=1110/0111/1011/1101\nthreads=64\ndiameter_mm=0.64\nwarp=23436A\nweft=B5B5A6\nvariation=0.57\nwidth_variation=0.45\ndrift=0.29\nslub=0.42\nfuzz=0.35\nsheen=0.12\nanisotropy=0.48\ncompression=0.18\nyarn_tone=0.78\nfiber_tone=0.59\nfield_tone=0.36",
+        "canvas" => "weave=basket\nthreads=40\ndiameter_mm=1.04\nwarp=B59261\nweft=C3A575\nvariation=0.55\nwidth_variation=0.38\ndrift=0.33\nslub=0.22\nfuzz=0.29\nsheen=0.08\nanisotropy=0.25\nyarn_tone=0.50\nfiber_tone=0.55",
+        "wool" => "weave=herringbone\nthreads=32\ndiameter_mm=1.34\nwarp=574F48\nweft=90847A\nvariation=0.94\nwidth_variation=0.55\ndrift=0.61\nslub=0.38\nfuzz=0.98\nsheen=0.48\nanisotropy=0.13\ncompression=0.58\nyarn_tone=0.70\nfiber_tone=0.83\nfield_tone=0.48",
+        "satin" => "weave=satin\nthreads=95\ndiameter_mm=0.45\nwarp=874256\nweft=9B5268\nvariation=0.18\nwidth_variation=0.17\ndrift=0.14\nslub=0.04\nfuzz=0.05\nsheen=0.62\nanisotropy=0.96\ncompression=0.82\nyarn_tone=0.20\nfiber_tone=0.18\nfield_tone=0.08\npolish=0.90",
+        _ => "",
+    }
+}
+
+priv fn control(key: str, meaning: str, targets: Vec<str>, rule: str) -> Parameter {
+    Parameter { name: key.clone(), kind: "control", default_value: "inherit", bounds: [0.0, 1.0],
+        meaning: meaning.clone(), affects: targets.clone(), rule: rule.clone(), example: "$key = 0.75" }
+}
+
+priv fn scale_fields() -> Vec<str> { ["tile_mm", "diameter_mm", "weft_diameter_mm", "loop_size_mm", "loop_height_mm", "fiber_length_mm", "fiber_width_mm"] }
+
+priv fn controls() -> Vec<Parameter> {
+    [
+        control("softness", "Softer highlights and shallower relief", ["compression", "anisotropy"], "compression = x; anisotropy = 1 - x."),
+        control("irregularity", "Uneven yarns", ["width_variation", "drift", "slub"], "All three = x; variation still scales them."),
+        control("fuzziness", "Short surface fibers", ["fuzz"], "fuzz = x; fine detail depends on sampling."),
+        control("coarseness", "Physical yarn scale", scale_fields(), "Multiply inherited lengths by 2^(2x-1); 0.5 keeps the pitch."),
+        control("sheen", "Fuzzy reflection weight", ["sheen"], "Direct technical value; modulated by relief and fuzz."),
+        control("contrast", "Dye contrast", ["fiber_tone", "yarn_tone", "field_tone"], "All three = x. Field only appears in layered."),
+    ]
+}
+
+// Evaluate a layer in two passes. Technical assignments always win within it.
+priv fn apply_settings(mut fields: Map<str, str>, layer: Map<str, str>) fails { Invalid } {
+    let technical = layer.clone()
+    for c in controls() {
+        let .Some(raw) = technical.remove(c.name) else { continue }
+        let x = decimal(c.name, raw)?
+        if x < 0.0 || x > 1.0 { fail problem("E_RANGE", (c.name.clone(), raw), "expected 0..1", ["0.5"]) }
+        for key in c.affects {
+            let value = if c.name == "coarseness" {
+                decimal(key, token(fields, key)?)? * std.f64.pow(2.0, 2.0 * x - 1.0)
+            } else if key == "anisotropy" { 1.0 - x } else { x }
+            fields.insert(key.clone(), "$value")
+        }
+    }
+    overlay(mut fields, technical)?
+}

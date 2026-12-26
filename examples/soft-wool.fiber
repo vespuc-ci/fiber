@@ -1,0 +1,10 @@
+preset = wool
+softness = 0.72
+irregularity = 0.64
+fuzziness = 0.87
+coarseness = 0.54
+contrast = 0.62
+sheen = 0.42
+# Explicit technical overrides, independent of line order.
+drift = 0.35
+anisotropy = 0.18

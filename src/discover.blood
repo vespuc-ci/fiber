@@ -1,0 +1,75 @@
+namespace fiber
+
+@derive(std.Json)
+priv struct Presets { version: str, presets: Vec<str> }
+
+@derive(std.Json)
+priv struct Description { version: str, name: str, effective: Map<str, str>, example: str }
+
+priv fn explain(p: Parameter) -> str {
+    let affects = std.text.join(p.affects, ", ")
+    let text = "${p.name}: ${p.meaning}\n${p.kind} (${p.unit}), default ${p.default_value}"
+    if !p.bounds.is_empty() { text.push(", range ${p.bounds[0]}..${p.bounds[1]}") }
+    if !p.choices.is_empty() { text.push(", choices: "); text.push(std.text.join(p.choices, ", ")) }
+    text.push("\nAffects: $affects\n${p.rule}\nExample: ${p.example}")
+    text
+}
+
+priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std.sys.Stdio } fails { Invalid, std.sys.IoError } {
+    let json = args[args.len() - 1] == "--json"
+    let end = if json { args.len() - 1 } else { args.len() }
+    if args[0] == "schema" && end == 1 && json {
+        let schema = Schema { version: VERSION, parameters: params.clone(), presets: fabrics(), controls: controls(), colors: named_colors(), color_settings: color_parameters(), inspection: inspection_spec(params) }
+        std.sys.Stdio.write_out("${std.json.encode(schema)}\n")?
+        return
+    }
+    if args[0] == "list" && (end == 2 || end == 3) && args[1] == "colors" {
+        let names = if end == 3 { load_colors(args[2])? } else { named_colors() }
+        if json { std.sys.Stdio.write_out("${std.json.encode(names)}\n")? }
+        else {
+            for key in names.keys_view() { std.sys.Stdio.write_out("$key = ${token(names, key)?}\n")? }
+        }
+        return
+    }
+    if args[0] == "list" && (end == 2 || end == 3) && args[1] == "presets" {
+        let files: Vec<str> = []
+        if end == 3 {
+            if args[2].starts_with("--") { fail usage(args) }
+            for entry in std.sys.Fs.list(args[2])? {
+                if entry.kind is .File && entry.name.ends_with(".preset") {
+                    files.push(std.path.join(args[2], entry.name))
+                }
+            }
+            files.sort()
+        }
+        let names = fabrics()
+        for path in files { names.push(path.clone()) }
+        let result = if json { std.json.encode(Presets { version: VERSION, presets: names }) } else { std.text.join(names, "\n") }
+        std.sys.Stdio.write_out("$result\n")?
+        return
+    }
+    if args[0] != "describe" || end != 2 || args[1].starts_with("--") { fail usage(args) }
+    let name = args[1]
+    let entries = params.clone()
+    for c in controls() { entries.push(c.clone()) }
+    for c in color_parameters() { entries.push(c.clone()) }
+    for p in entries {
+        if p.name == name {
+            let text = if json { std.json.encode(p) } else { explain(p) }
+            std.sys.Stdio.write_out("$text\n")?
+            return
+        }
+    }
+    if !fabrics().contains(name) && !name.ends_with(".preset") {
+        fail problem("E_DESCRIBE", ("name", name.clone()), "expected a built-in, .preset file, control or parameter", ["linen", "threads"])
+    }
+    let fields = preset("", name, params)?
+    let example = "preset = $name"
+    if json {
+        let desc = Description { version: VERSION, name: name.clone(), effective: fields, example }
+        std.sys.Stdio.write_out("${std.json.encode(desc)}\n")?
+    } else {
+        let text = expanded(fields, params)?
+        std.sys.Stdio.write_out("$name — woven cloth\nExample: $example\n$text")?
+    }
+}

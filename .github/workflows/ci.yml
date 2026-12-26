@@ -1,0 +1,170 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: macos-15
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check source and history size
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 -I - <<'PY'
+          import os, re, subprocess
+          from pathlib import PurePosixPath
+
+          def git(*args, data=None):
+              return subprocess.check_output(['git', *args], input=data)
+
+          head, base = os.environ['HEAD_SHA'], os.environ['BASE']
+          if not all(re.fullmatch('[0-9a-f]{40}', sha) for sha in (head, base)):
+              raise SystemExit('Missing event history')
+          if git('rev-parse', 'HEAD').strip().decode() != head:
+              raise SystemExit('Unexpected checkout')
+          if git('rev-parse', '--is-shallow-repository').strip() != b'false':
+              raise SystemExit('Full history required')
+          if git('ls-files', '-ci', '--exclude-standard', '-z'):
+              raise SystemExit('An ignored file is tracked')
+
+          # A new branch has no prior tip. Inspect all reachable commits in that case.
+          span = head
+          if base != '0' * 40:
+              if subprocess.call(['git', 'cat-file', '-e', base + '^{commit}']):
+                  git('fetch', '--no-tags', 'origin', base)
+              span = base + '..' + head
+          commits = git('rev-list', span).decode().splitlines()
+          for commit in commits or [head]:
+              for row in git('ls-tree', '-rlz', commit).split(b'\0')[:-1]:
+                  meta, path = row.split(b'\t', 1)
+                  mode, kind, oid, size = meta.split()
+                  p = PurePosixPath(path.decode())
+                  allowed = (str(p) in {'.gitignore', 'LICENSE', 'package.blood', '.github/workflows/ci.yml'}
+                             or len(p.parts) == 1 and p.suffix == '.md'
+                             or p.parts[0] == 'src' and p.suffix == '.blood'
+                             or p.parts[0] == 'examples' and p.suffix in {'.fiber', '.preset', '.palette'})
+                  if not allowed or mode != b'100644' or int(size) > 1048576:
+                      raise SystemExit(f'Unexpected source file in {commit}: {path!r}')
+          objects = git('rev-list', '--objects', '--no-object-names', span)
+          sizes = git('cat-file', '--batch-check=%(objecttype) %(objectsize)', data=objects)
+          blobs = []
+          for oid, row in zip(objects.splitlines(), sizes.splitlines()):
+              kind, size = row.split()
+              if kind == b'blob':
+                  text = git('cat-file', 'blob', oid).decode('utf-8')
+                  if '\0' in text:
+                      raise SystemExit('Expected text sources only')
+                  blobs.append(int(size))
+          print(f'{len(commits)} commits, {len(blobs)} new blobs, {sum(blobs)} bytes')
+          PY
+
+      - name: Build with Blood 0.0.22
+        run: |
+          test "$(uname -m)" = arm64
+          sdk=$(mktemp -d "$RUNNER_TEMP/blood.XXXXXX")
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-macos-arm64.tar.gz \
+            -o "$sdk/blood.tgz"
+          (cd "$sdk" && printf '%s  blood.tgz\n' c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 | shasum -a 256 -c -)
+          tar -xzf "$sdk/blood.tgz" -C "$sdk"
+          export PATH="$sdk:$PATH"
+          mkdir -p out
+          blood -V
+          blood load .
+          blood check
+          blood lint
+          blood build --release -o out/csfiber
+
+      - name: Run Quick Start and Automation
+        run: |
+          cat > out/tweed.fiber <<'EOF'
+          preset = wool
+          warp = #174352
+          weft = #E6BA80
+          warp_plies = 3
+          weft_plies = 2
+          warp_turns = 11
+          weft_turns = -9
+          fiber_density = 0.95
+          melange = 0.65
+          EOF
+          ./out/csfiber bake out/tweed.fiber out/tweed 2048 --profile layered > out/tweed-bake.json
+          ./out/csfiber quality out/tweed > out/tweed-quality.json
+          test "$(./out/csfiber --version)" = "0.3.0-m6d"
+          ./out/csfiber describe threads --json > out/describe.json
+          ./out/csfiber check examples/linen.fiber 512 --profile layered > out/check.json
+          printf 'preset = linen\nthreads = 999\n' > out/bad.fiber
+          bad_code=0
+          ./out/csfiber check out/bad.fiber 512 --profile layered > out/bad.out 2> out/bad.err || bad_code=$?
+          test "$bad_code" = 2
+          test ! -s out/bad.out
+          sed 's/threads = 999/threads = 48/' out/bad.fiber > out/fixed.fiber
+          ./out/csfiber check out/fixed.fiber 512 --profile layered > out/fixed-check.json
+          ./out/csfiber preview out/fixed.fiber out/preview > out/preview.json
+          ./out/csfiber bake out/fixed.fiber out/fixed 512 --profile layered > out/fixed-bake.json
+          ./out/csfiber quality out/fixed > out/fixed-quality.json
+          python3 -I - <<'PYEOF'
+          import json, struct
+          from pathlib import Path
+
+          def load(path):
+              return json.loads(Path(path).read_text())
+
+          def png(path):
+              with path.open('rb') as image:
+                  header = image.read(26)
+              assert header[:8] == bytes.fromhex('89504e470d0a1a0a') and header[12:16] == b'IHDR'
+              return struct.unpack('>IIB', header[16:25])
+
+          error = load('out/bad.err')
+          assert (error['code'], error['field'], error['value']) == ('E_RANGE', 'threads', '999')
+          assert load('out/describe.json')['name'] == 'threads'
+          for name in ('check', 'fixed-check'):
+              check = load('out/' + name + '.json')
+              assert not check['baked'] and check['pixels'] == 512 and check['threads'] == 48
+
+          roles = {name + '.png': 'weave' for name in ('albedo', 'normal', 'height', 'roughness',
+                                                       'metallic', 'ao', 'sheen', 'axis')}
+          roles.update({'field.png': 'field', 'fiber.png': 'fiber'})
+          for name, pixels in [('tweed', 2048), ('fixed', 512)]:
+              folder = Path('out') / name
+              manifest = load(folder / 'manifest.json')
+              assert manifest == load(f'out/{name}-bake.json')
+              assert manifest['schema'] == 'fiber/1' and manifest['baked']
+              assert manifest['profile'] == 'layered' and manifest['pixels'] == pixels
+              layers = manifest['layers']
+              assert len(layers) == 10 and {layer['file']: layer['role'] for layer in layers} == roles
+              for layer in layers:
+                  assert png(folder / layer['file']) == (layer['pixels'], layer['pixels'], layer['bits'])
+              quality = load(folder / 'quality.json')
+              assert quality == load(f'out/{name}-quality.json') and quality['schema'] == 'fiber/quality/1'
+              assert {m['file'] for m in quality['materials'][0]['maps']} == set(roles)
+
+          preview = load('out/preview/manifest.json')
+          assert preview == load('out/preview.json') and preview['schema'] == 'fiber/proof/1'
+          assert png(Path('out/preview') / preview['sheet'])[:2] == (preview['pixels'], preview['pixels'])
+          PYEOF
+
+      - name: Check for changes to the source tree
+        if: always()
+        run: |
+          changes=$(git status --porcelain --untracked-files=all)
+          test -z "$changes" || { printf '%s\n' "$changes"; exit 1; }

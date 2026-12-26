@@ -1,0 +1,6 @@
+# Try --vary irregularity=0.12:0.92 --vary coarseness=0.1:0.9
+# Explicit drift stays pinned while width variation and slubs change.
+preset = linen
+color = sage
+seed = 83
+drift = 0.24

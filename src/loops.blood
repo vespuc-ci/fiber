@@ -1,0 +1,202 @@
+namespace fiber
+
+priv const LOOP_MIN_PX: f64 = 10.0
+priv fn thin_loops(r: Recipe, n: u64, span: f64) -> bool {
+    r.loopiness > 0.0 && n.to_f64()*r.loop_size/span < 24.0
+}
+
+// Rasterize a yarn-local path in a centered window. Keep just the upper
+// envelope and its material coordinates. The same window handles preview's halo.
+@derive(Copy)
+priv struct LoopHit {
+    id: u32 = 0, h: f32 = 0.0, u: f32 = 0.0, t: f32 = 0.0, axis: f32 = 0.0
+}
+@derive(Copy)
+priv struct Knot { x: f64, y: f64, t: f64, z: f64, radius: f64 }
+
+priv fn stroke(mut hits: Vec<LoopHit>, side: u64, id: u64, a: Knot, b: Knot, fibers: f64) {
+    let dx = b.x-a.x
+    let dy = b.y-a.y
+    let inv = 1.0/std.f64.maximum(0.00000001,dx*dx+dy*dy)
+    let axis = ((dy*dy-dx*dx)*inv).to_f32()
+    let radius = std.f64.maximum(a.radius,b.radius)
+    let left = std.f64.maximum(0.0,std.f64.minimum(a.x,b.x)-radius).to_u64()
+    let top = std.f64.maximum(0.0,std.f64.minimum(a.y,b.y)-radius).to_u64()
+    let right = std.f64.clamp(std.f64.maximum(a.x,b.x)+radius+1.0,0.0,side.to_f64()).to_u64()
+    let bottom = std.f64.clamp(std.f64.maximum(a.y,b.y)+radius+1.0,0.0,side.to_f64()).to_u64()
+    if left >= right || top >= bottom { return }
+    let norm = std.f64.sqrt(inv)
+    for y in top..bottom {
+        let v = y.to_f64()+0.5-a.y
+        for x in left..right {
+            let u = x.to_f64()+0.5-a.x
+            let f = std.f64.clamp((u*dx+v*dy)*inv,0.0,1.0)
+            let ex = u-f*dx
+            let ey = v-f*dy
+            let rr = mix(a.radius,b.radius,f)
+            let d2 = ex*ex+ey*ey
+            if d2 >= rr*rr { continue }
+            let q = 1.0-d2/(rr*rr)
+            let h = (mix(a.z,b.z,f)*q*(1.52-0.52*q)).to_f32()
+            let index = y*side+x
+            let previous = hits[index]
+            // Adjacent capsules of one curved strand often share the crest.
+            // Transport their frame through that overlap, never across a
+            // different yarn or a distant return of a self-crossing path.
+            if fibers > 0.0 && previous.id == id.to_u32() && previous.h > 0.0 && std.f64.abs(previous.t.to_f64()-a.t) < 0.11 {
+                let top = std.f64.maximum(previous.h.to_f64(),h.to_f64())
+                let weight = 0.5+(h.to_f64()-previous.h.to_f64())/(0.38*top*fibers)
+                if weight <= 0.0 { continue }
+                if weight < 1.0 {
+                    let w = smooth(weight)
+                    hits[index] = LoopHit { id: previous.id, h: top.to_f32(),
+                        t: mix(previous.t.to_f64(),mix(a.t,b.t,f),w).to_f32(),
+                        u: mix(previous.u.to_f64(),(v*dx-u*dy)*norm/rr,w).to_f32(),
+                        axis: mix(previous.axis.to_f64(),axis.to_f64(),w).to_f32() }
+                    continue
+                }
+            }
+            if h > previous.h {
+                hits[index] = LoopHit { id: id.to_u32(), h, t: mix(a.t,b.t,f).to_f32(), u: ((v*dx-u*dy)*norm/rr).to_f32(), axis }
+            }
+        }
+    }
+}
+
+// Follow the same lateral drift as the supporting yarn at each attachment.
+priv fn attachment(r: Recipe, key: u64, n: u64, along: f64) -> f64 {
+    let t = frac(along/r.tile_mm)
+    displacement(r, noise(key ^ 901,t*(n/4).to_f64(),n/4), noise(key ^ 107,t*n.to_f64(),n))
+}
+
+priv fn loop_field(r: Recipe, side: u64, ppm: f64) -> Vec<LoopHit> {
+    if r.loopiness == 0.0 { return [] }
+    let hits: Vec<LoopHit> = Vec.with_capacity(side*side)
+    for _ in 0..side*side { hits.push(LoopHit {}) }
+    let slots = std.f64.ceil(2.35*r.tile_mm/r.loop_size).to_u64()
+    let clusters = std.num.max(2,slots/5)
+    let window = side.to_f64()/ppm
+    let origin = (r.tile_mm-window)*0.5
+    // Include drift on the coarser axis, even for very unequal pitches.
+    let reach = 2.5*r.loop_size + (SLOW_DRIFT+FAST_DRIFT)*r.tile_mm/std.num.min(r.threads,r.horizontal.count).to_f64()
+    let copies = std.f64.ceil((window+2.0*reach)/r.tile_mm).to_u64()
+    let variation = r.loop_variation
+    let base = ground_scale(r)
+    for warp in [true,false] {
+        if (warp && r.loop_yarn == "weft") || (!warp && r.loop_yarn == "warp") { continue }
+        let count = if warp { r.threads } else { r.horizontal.count }
+        let n = if warp { r.horizontal.count } else { r.threads }
+        let pitch = r.tile_mm/count.to_f64()
+        for i in 0..count {
+            let support = yarn_key(r,warp,i)
+            for j in 0..slots {
+                let id = j*1024 + i*2 + if warp { 1 } else { 0 }
+                let key = r.seed ^ (id*131071 + 3389)
+                let along = (j.to_f64()+0.5+0.46*jitter(key,1))/slots.to_f64()*r.tile_mm
+                let across = (i.to_f64()+0.5)*pitch
+                let col = if warp { across } else { along }
+                let row = if warp { along } else { across }
+                let tuft = field(r.seed ^ 673,col/r.tile_mm,row/r.tile_mm,clusters)
+                let binding = over(r,warp,i,std.f64.floor(along*n.to_f64()/r.tile_mm).to_u64())
+                let chance = r.loopiness*(0.62+0.38*binding)*(1.0+r.loop_clustering*(1.65*tuft-0.18))
+                if 0.5+0.5*jitter(key,2) >= chance { continue }
+                let size = r.loop_size*(1.0+0.46*variation*jitter(key,3))
+                let curl = r.loop_curl*(1.0+0.53*variation*jitter(key,4))
+                let sign = if jitter(key,5) < 0.0 { -1.0 } else { 1.0 }
+                let lean = variation*jitter(key,6)
+                let half = size*(0.44-0.23*curl)
+                let skew = variation*jitter(key,9)
+                let left = attachment(r,support,n,along-half)*pitch
+                let right = attachment(r,support,n,along+half)*pitch
+                let lift = r.loop_height*(0.74+0.23*variation*jitter(key,7))*(1.0+r.loop_clustering*0.27*(tuft-1.0))
+                let width = r.loop_size*(0.194+0.078*variation*jitter(key,8))
+                // Repeat entire paths, not clipped endpoints. Window may span
+                // several tiles when the requested detail is physically tiny.
+                let start_x = col + r.tile_mm*std.f64.ceil((origin-reach-col)/r.tile_mm) - origin
+                let start_y = row + r.tile_mm*std.f64.ceil((origin-reach-row)/r.tile_mm) - origin
+                for cy in 0..copies {
+                    let y0 = start_y+cy.to_f64()*r.tile_mm
+                    if y0 > window+reach { break }
+                    for cx in 0..copies {
+                        let x0 = start_x+cx.to_f64()*r.tile_mm
+                        if x0 > window+reach { break }
+                        let prev = Knot { x: 0.0,y: 0.0,z: 0.0,t: 0.0,radius: 0.0 }
+                        for k in 0..=16 {
+                            let t = k.to_f64()/16.0
+                            let (wave,cosine) = std.f64.sin_cos(t*6.283185307179586)
+                            let arc = (1.0-cosine)*0.5
+                            let bow = std.f64.sqrt(arc)
+                            let sway = 0.084*variation*noise(key ^ 329,t*6.0,6)*bow
+                            let cross = mix(left,right,t) + sign*size*(arc*(0.19+0.34*curl)+0.28*skew*wave*bow+sway)
+                            let run = half*(2.0*t-1.0)+size*(0.43*lean*arc-0.32*curl*wave+0.091*variation*noise(key ^ 761,t*5.0,5)*bow)
+                            let x = x0 + if warp { cross } else { run }
+                            let y = y0 + if warp { run } else { cross }
+                            let z = base*(0.29+0.42*bow)+lift*bow*(0.79+0.20*variation*noise(key ^ 421,t*6.0,6))
+                            let radius = width*(0.57+0.55*bow+0.25*variation*noise(key ^ 521,t*7.0,7))
+                            if r.fiber_density > 0.0 {
+                                radius *= 1.0 + 0.25*r.fiber_density*r.variation*r.fuzz*bow*noise(key ^ 293,t*13.0,13)
+                            }
+                            let point = Knot { x: x*ppm, y: y*ppm, t, z, radius: radius*ppm }
+                            if k > 0 { stroke(mut hits,side,id,prev,point,r.fiber_density) }
+                            prev = point
+                        }
+                    }
+                }
+            }
+        }
+    }
+    hits
+}
+
+priv fn raised(r: Recipe, ground: Surface, hit: LoopHit, x: f64, y: f64, pitch_px: f64) -> Surface {
+    let s = ground
+    let base = ground_scale(r)
+    let z = s.h*base
+    // Keep the original ground response outside the new strand's footprint.
+    let scale = height_scale(r)
+    s.h = z/scale
+    if hit.h.to_f64() <= z { return s }
+    let id = hit.id.to_u64()
+    let warp = id%2 == 1
+    let i = (id%1024)/2
+    let key = r.seed ^ (id*131071+3389)
+    let c = if warp { r.warp[i%r.warp.len()] } else { r.weft[i%r.weft.len()] }
+    let t = hit.t.to_f64()
+    let u = hit.u.to_f64()
+    let width = pitch_px*r.threads.to_f64()*r.loop_size/r.tile_mm
+    let bend = 0.29*noise(key ^ 539,t*5.0,5)
+    let grain = bands(key ^ 7611,(u+bend+2.0)*1.9,t*8.0,8)*gain(width/8.0)
+    let hair = bands(key ^ 4813,(u-bend+2.0)*3.6,t*16.0,16)*gain(width/14.0)
+    let fiber = r.variation*(grain+hair*r.fuzz)
+    // Shorter filaments give the curved bundle a broken edge instead of a glossy tube.
+    let nap = r.variation*r.fuzz*gain(width/15.0)*bands(key ^ 7823,(u+2.0+bend)*3.1,t*26.0,26)
+    let tuft = 0.0
+    let axis = hit.axis.to_f64()
+    if r.fiber_density > 0.0 {
+        let bow = 4.0*t*(1.0-t)
+        let spec = if warp { r.vertical } else { r.horizontal }
+        let span = r.loop_size*(1.0+1.25*r.loop_curl)
+        let phase = 0.25*u+0.12*bend+t*span*spec.turns/r.tile_mm
+        tuft = bundles(r,key,phase,t,span,0.78*r.loop_size,0.78*width)*(0.56+0.44*bow)
+        fiber = fiber*(1.0-0.57*r.fiber_density)+0.86*tuft
+        nap *= 1.0-0.56*r.fiber_density
+        axis *= 1.0-r.fiber_density*(1.0-r.fiber_alignment)*(0.46+0.23*std.f64.abs(tuft))
+    }
+    let dye = r.variation*r.yarn_tone*jitter(key,17)+r.melange*noise(key ^ 997,(u+2.0)*2.0,12)
+    let ink = print_coverage(r,x,y,pitch_px)
+    let tone = std.f64.maximum(0.15,1.0+0.32*dye+r.fiber_tone*(0.51*fiber+0.41*nap))
+    let gain = tone/std.f64.maximum(1.0,tone*std.f64.maximum(c.r,std.f64.maximum(c.g,c.b)))
+    let cover = smooth(std.f64.minimum(1.0,(hit.h.to_f64()-z)/(0.16*scale)))
+    s.dye = Color { r: mix(s.dye.r,mix(c.r*gain,r.ink.r,ink),cover), g: mix(s.dye.g,mix(c.g*gain,r.ink.g,ink),cover), b: mix(s.dye.b,mix(c.b*gain,r.ink.b,ink),cover) }
+    s.grain = mix(s.grain,0.46+0.7*fiber,cover)
+    s.axis = mix(s.axis,axis,cover)
+    s.micro = mix(s.micro,0.19*r.fiber_tone*fiber,cover)
+    // Taper the fiber perturbation at contact and near the encoding ceiling.
+    let h = hit.h.to_f64()/scale
+    s.h = h + (0.093*fiber+0.066*nap)*std.f64.minimum(1.0-h,h-z/scale)*cover
+    if r.fiber_density > 0.0 {
+        s.h += std.f64.minimum(0.46*r.fiber_width/scale,0.24*std.f64.minimum(1.0-h,h-z/scale))*tuft*cover
+    }
+    s.response = mix(ground.h,s.h,cover)
+    s
+}

@@ -1,0 +1,135 @@
+namespace fiber
+
+priv const VERSION: str = "0.3.0-m6d"
+
+// Store literal defaults so the seed and decimal tokens never need a JSON round trip.
+@derive(std.Json)
+priv struct Parameter {
+    name: str, kind: str, default_value: str, unit: str = "ratio",
+    bounds: Vec<f64> = [], choices: Vec<str> = [],
+    meaning: str, affects: Vec<str>, rule: str, example: str
+}
+
+priv fn ratio(key: str, base: str, meaning: str, affects: Vec<str>, rule: str) -> Parameter {
+    Parameter { name: key.clone(), kind: "number", default_value: base.clone(),
+        bounds: [0.0, 1.0], meaning: meaning.clone(), affects: affects.clone(),
+        rule: rule.clone(), example: "$key = 0.5" }
+}
+
+priv fn yarn_colors(key: str, base: str, meaning: str) -> Parameter {
+    Parameter { name: key.clone(), kind: "hex_list", default_value: base.clone(), unit: "sRGB",
+        meaning: meaning.clone(), affects: ["albedo"], rule: "Comma-separated names or six-digit HEX with optional #; sequence length divides this direction's yarn count.",
+        example: "$key = C3AC8C, E3D1B6" }
+}
+
+priv fn turns(key: str) -> Parameter {
+    Parameter { name: key.clone(), kind: "number", default_value: "0", unit: "turns/tile", bounds: [-512.0,512.0],
+        meaning: "Signed helix turns per physical repeat", affects: ["relief", "albedo", "axis"],
+        rule: "Whole turns only. Sign reverses handedness. Zero gives parallel plies.", example: "$key = -12" }
+}
+
+priv fn plies(key: str) -> Parameter {
+    Parameter { name: key.clone(), kind: "integer", default_value: "1", unit: "strands", bounds: [1.0,6.0],
+        meaning: "Constituent strands", affects: ["relief", "albedo"], rule: "1 for single yarn.", example: "$key = 3" }
+}
+
+// Linen, unqualified defaults and expansion order share this table.
+priv fn parameters() -> Vec<Parameter> {
+    [
+        Parameter { name: "weave", kind: "weave", default_value: "plain", unit: "repeat",
+            choices: ["plain", "basket", "twill", "herringbone", "satin"],
+            meaning: "Warp over weft at each crossing", affects: ["structure", "axis", "albedo"],
+            rule: "Name or rectangular binary rows separated by /. Each row and column needs both digits; width divides warp count, height divides weft count.", example: "weave = 10/01" },
+        Parameter { name: "seed", kind: "u64", default_value: "42", unit: "integer",
+            meaning: "Deterministic yarn and dye noise", affects: ["structure", "albedo", "field", "fiber"],
+            rule: "Unsigned integer 0..18446744073709551615; keep as text for exact replay.", example: "seed = 83" },
+        Parameter { name: "threads", kind: "integer", default_value: "48", unit: "yarns/edge", bounds: [4.0, 512.0],
+            meaning: "Warp and weft count per tile", affects: ["pitch", "structure", "minimum_pixels"],
+            rule: "Warp count and default weft count. Each direction must fit whole weave and palette repeats.", example: "threads = 50" },
+        Parameter { name: "weft_threads", kind: "integer", default_value: "0", unit: "yarns/edge", bounds: [0.0,512.0],
+            meaning: "Weft count", affects: ["pitch", "structure", "minimum_pixels"], rule: "0 inherits threads, otherwise 4..512.", example: "weft_threads = 32" },
+        Parameter { name: "weft_diameter_mm", kind: "number", default_value: "0", unit: "mm",
+            meaning: "Horizontal yarn diameter", affects: ["coverage", "height", "normal"], rule: "0 inherits diameter_mm. Must fit 70–110% of weft pitch.", example: "weft_diameter_mm = 1.2" },
+        turns("warp_turns"), turns("weft_turns"), plies("warp_plies"), plies("weft_plies"),
+        ratio("twist", "0.65", "Helical ridge strength", ["relief", "albedo", "axis"], "Active with nonzero turns."),
+        ratio("flattening", "0", "Ribbon cross-section", ["relief", "normal"], "Flattens the crown, independently of compression."),
+        ratio("crimp", "0.5", "Crossing lift", ["relief", "normal"], "0.5 is classic. Variation modulates non-default lift."),
+        ratio("melange", "0", "Contrasting dyed fibers", ["albedo"], "Follows ply and fiber phase within the selected yarn dye."),
+        ratio("loopiness", "0", "Fraction of yarn anchors carrying loops", ["relief", "dye", "axis", "minimum_pixels"], "Zero disables loops. Higher values add paths, not height."),
+        Parameter { name: "loop_yarn", kind: "enum", default_value: "both", unit: "direction", choices: ["both", "warp", "weft"],
+            meaning: "Loop-bearing yarns", affects: ["structure", "albedo"], rule: "Only selected yarns emit loops, using their own dye.", example: "loop_yarn = weft" },
+        Parameter { name: "loop_size_mm", kind: "number", default_value: "1.5", unit: "mm", bounds: [0.03,100.0],
+            meaning: "Nominal span of a bent bundle", affects: ["relief", "minimum_pixels"],
+            rule: "When active: 0.5..4 times the finer pitch, at most 1/4 tile. Minimum 10 px per span.", example: "loop_size_mm = 1.8" },
+        Parameter { name: "loop_height_mm", kind: "number", default_value: "0.32", unit: "mm", bounds: [0.003,50.0],
+            meaning: "Maximum added lift in mm", affects: ["height_scale_mm", "normal", "ao"],
+            rule: "When active: at most the nominal span. Not limited by yarn diameter.", example: "loop_height_mm = 0.5" },
+        ratio("loop_variation", "0.72", "Spread of loop dimensions and lean", ["relief", "axis"], "Requires loopiness above zero for a visible effect."),
+        ratio("loop_curl", "0.65", "Turn back towards the root", ["relief", "axis"], "From shallow arches to recurved, crossing paths."),
+        ratio("loop_clustering", "0.3", "Group nearby loops", ["coverage", "relief"], "Modulates anchor probability and height in continuous patches."),
+        Parameter { name: "tile_mm", kind: "number", default_value: "40", unit: "mm", bounds: [1.0, 2000.0],
+            meaning: "Physical tile width and height", affects: ["pitch", "repeat_mm", "normal"],
+            rule: "Pitch = tile_mm / threads; adjust diameter_mm with pitch.", example: "tile_mm = 42" },
+        Parameter { name: "diameter_mm", kind: "number", default_value: "0.78", unit: "mm",
+            meaning: "Nominal yarn diameter", affects: ["coverage", "height", "normal"],
+            rule: "0.7 to 1.1 times tile_mm / threads (inclusive).", example: "diameter_mm = 0.8" },
+        ratio("variation", "0.72", "Overall irregularity", ["relief", "dye", "sheen"], "Scales yarn and dye noise, not the weave pattern."),
+        ratio("width_variation", "0.86", "Changes in yarn thickness", ["coverage", "relief"], "Scaled by variation."),
+        ratio("drift", "0.78", "Sideways yarn displacement", ["position", "relief"], "Scaled by variation."),
+        ratio("slub", "0.68", "Occasional elongated thickenings", ["coverage", "relief"], "Scaled by variation."),
+        ratio("fiber_density", "0", "Surface bundle coverage", ["relief", "albedo", "fiber", "field", "roughness", "sheen", "axis"], "Zero preserves classic yarns. Use fuzz for loose ends; variation scales breakup."),
+        Parameter { name: "fiber_length_mm", kind: "number", default_value: "1.2", unit: "mm", bounds: [0.01,2000.0],
+            meaning: "Typical exposed bundle run", affects: ["relief", "fiber", "albedo"], rule: "Active runs require at least twice the bundle width. Rounded to whole cells per path.", example: "fiber_length_mm = 1.6" },
+        Parameter { name: "fiber_width_mm", kind: "number", default_value: "0.1", unit: "mm", bounds: [0.001,100.0],
+            meaning: "Nominal bundle spacing, not individual hair diameter", affects: ["relief", "fiber", "albedo"], rule: "Subpixel bands fade. Use at least three texels per spacing for detail.", example: "fiber_width_mm = 0.09" },
+        ratio("fiber_alignment", "0.7", "Follow twist tightly instead of wandering", ["relief", "albedo", "axis", "fiber"], "Requires fiber_density above zero."),
+        ratio("fiber_tone", "0.64", "Fine dye contrast", ["albedo", "fiber"], "Scaled by variation; fiber map only in layered."),
+        ratio("fuzz", "0.46", "Fine surface hair", ["height", "sheen", "albedo"], "Scaled by variation; no free-standing geometry."),
+        ratio("yarn_tone", "0.62", "Contrast between yarns", ["albedo", "field"], "Scaled by variation. With bundles, also weights directional dye lots in Layered."),
+        ratio("field_tone", "0.32", "Large-scale dye contrast", ["field"], "Layered only; scaled by variation."),
+        ratio("sheen", "0.18", "Fuzzy reflection weight", ["sheen"], "Also a direct appearance control; modulated by relief and fuzz."),
+        ratio("compression", "0", "Flatten yarn relief", ["height_scale_mm", "normal", "roughness"], "Reduces height scale by up to 70%; controlled by softness."),
+        ratio("polish", "0", "Glossy surface finish", ["roughness"], "Reduces perceptual roughness without changing geometry."),
+        ratio("anisotropy", "0.54", "Directional reflection strength", ["axis"], "Positive along warp, negative along weft in the signed axis map."),
+        yarn_colors("warp", "C3AC8C", "Vertical yarn colors"),
+        yarn_colors("weft", "E3D1B6", "Horizontal yarn colors"),
+        group_parameter("warp_groups"),
+        group_parameter("weft_groups"),
+        Parameter { name: "print", kind: "enum", default_value: "none", unit: "pattern",
+            choices: ["none", "dots", "diamond", "chevron"], meaning: "Ink mask", affects: ["albedo", "minimum_pixels"],
+            rule: "Enables ink and repeats when not none.", example: "print = diamond" },
+        Parameter { name: "ink", kind: "hex", default_value: "213447", unit: "sRGB",
+            meaning: "Print color", affects: ["albedo"], rule: "Color name or six hex digits with optional #; used when print is active.", example: "ink = B58962" },
+        Parameter { name: "repeats", kind: "integer", default_value: "4", unit: "motifs/edge", bounds: [1.0, 128.0],
+            meaning: "Print repeat count", affects: ["albedo", "minimum_pixels"],
+            rule: "Active print requires at least eight pixels per repeat.", example: "repeats = 8" },
+    ]
+}
+
+priv fn group_parameter(key: str) -> Parameter {
+    Parameter { name: key.clone(), kind: "groups", default_value: "auto", unit: "labels", meaning: "Yarn color roles", affects: ["color"],
+        rule: "One lowercase label per slot. auto: first color and its repeats = main; others = accent. ink is reserved.", example: "$key = main, accent" }
+}
+
+priv fn color_parameters() -> Vec<Parameter> {
+    [
+        Parameter { name: "color", kind: "color", default_value: "inherit", unit: "sRGB", meaning: "Dye one group", affects: ["warp", "weft", "ink"], rule: "Palette name or RRGGBB with optional #. Only the selected group changes.", example: "color = sage" },
+        Parameter { name: "group", kind: "label", default_value: "main", unit: "name", meaning: "Selected dye group", affects: ["color"], rule: "Match warp_groups or weft_groups or active ink. Requires color.", example: "group = accent" },
+        Parameter { name: "color_mode", kind: "enum", default_value: "mean", unit: "mode", choices: ["mean", "direct"], meaning: "Color interpretation", affects: ["color"], rule: "mean targets linear average albedo for main, relative dye for accents; direct sets each selected slot literally.", example: "color_mode = direct" },
+        Parameter { name: "palette", kind: "file", default_value: "built-in", unit: "path", meaning: "Additional named colors", affects: ["color", "warp", "weft", "ink"], rule: "Relative .palette file with name = HEX entries; file header only.", example: "palette = studio.palette" },
+    ]
+}
+
+@derive(std.Json)
+priv struct Schema {
+    inspection: InspectionSpec,
+    colors: Map<str, str>, color_settings: Vec<Parameter>, collection: str = "Common recipe then up to 64 [variant name] sections with explicit overrides. Unique identifiers: [a-z][a-z0-9_-]{0,47}. preset and palette in header only.",
+    version: str, schema: str = "fiber/recipe/1", parameters: Vec<Parameter>,
+    syntax: str = "UTF-8, at most 65536 bytes. One key = value per line. Blank lines and full-line # comments ignored. Unique keys; order independent. Bounds inclusive. Defaults are literal tokens.",
+    presets: Vec<str>, controls: Vec<Parameter>, control_priority: str = "Per layer: controls, then explicit technical keys. Omission inherits; sheen is already a technical key.",
+    preset: str = "Optional in .fiber: built-in name or .preset path relative to this file.",
+    extends: str = "Optional in .preset: built-in name or .preset path. Parent cannot extend another preset.",
+    inheritance_depth: u64 = 1, precedence: Vec<str> = ["defaults", "parent", "preset", "recipe"],
+    profiles: Vec<str> = ["standard", "layered"], default_profile: str = "standard", default_pixels: u64 = 1024,
+    pixels: str = "64..4096; at least 4 pixels per pitch in both directions, 8 per active print repeat and 10 per active loop span."
+}

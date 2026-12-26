@@ -1,0 +1,18 @@
+preset = presets/stripe.preset
+palette = palettes/studio.palette
+
+[variant original]
+seed = 42
+
+[variant green]
+color = sage
+
+[variant stripe]
+color = clay
+group = accent
+color_mode = direct
+
+[variant print]
+color = ochre
+group = ink
+color_mode = direct

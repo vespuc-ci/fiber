@@ -1,0 +1,8 @@
+extends = cotton
+palette = ../palettes/studio.palette
+warp = sand, sand, sand, navy
+warp_groups = main, main, main, accent
+weft = ivory
+print = dots
+ink = charcoal
+repeats = 5

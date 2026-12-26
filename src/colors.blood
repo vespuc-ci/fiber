@@ -1,0 +1,202 @@
+namespace fiber
+
+priv fn named_colors() -> Map<str, str> {
+    let names: Map<str, str> = Map.new()
+    names.insert("ivory", "EEE8DA")
+    names.insert("beige", "D4BFA2")
+    names.insert("sage", "94A58A")
+    names.insert("navy", "233752")
+    names.insert("charcoal", "45474A")
+    names.insert("terracotta", "B76950")
+    names.insert("ochre", "C59849")
+    names.insert("indigo", "354C77")
+    names.insert("black", "000000")
+    names.insert("white", "FFFFFF")
+    names
+}
+
+// A slug can be used as a single portable directory component. No separators or dots.
+priv fn slug(name: str) -> bool {
+    if name.len() == 0 || name.len() > 48 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 97 && c <= 122 { continue }
+        if i == 0 || !((c >= 48 && c <= 57) || c == 45 || c == 95) { return false }
+    }
+    true
+}
+
+priv fn hex_value(key: str, raw: str) -> str fails { Invalid } {
+    let value = if raw.starts_with("#") { raw[1..raw.len()].clone() } else { raw.clone() }
+    let _ = color(key, value)?
+    value
+}
+
+priv fn load_colors(path: str) -> Map<str, str> needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let names = named_colors()
+
+    if !path.ends_with(".palette") { fail problem("E_PALETTE", ("palette", path.clone()), "expected a .palette file", []) }
+    let before = names.len()
+    for raw in source_text(path)?.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let pair = line.split("=")
+        if pair.len() != 2 { fail problem("E_PALETTE", ("line", line), "expected name = RRGGBB", []) }
+        let key = pair[0].trim()
+        if !slug(key) || names.contains(key) || (key.len() == 6 && (std.text.from_hex(key) ?? []).len() == 3) {
+            fail problem("E_PALETTE", ("name", key), "unique lowercase slug, not a built-in or hex literal", [])
+        }
+        let hex = hex_value(key, pair[1].trim())?
+        names.insert(key, hex)
+    }
+    if names.len() == before { fail problem("E_PALETTE", ("palette", path.clone()), "no colors defined", []) }
+    names
+}
+
+priv fn file_colors(owner: str, mut layer: Map<str, str>) -> Map<str, str> needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let .Some(path) = layer.remove("palette") else { return named_colors() }
+    load_colors(std.path.join(std.path.parent(owner) ?? "", path))?
+}
+
+priv fn substitute(mut layer: Map<str, str>, names: Map<str, str>) fails { Invalid } {
+    for key in ["color", "warp", "weft", "ink"] {
+        let .Some(text) = layer.remove(key) else { continue }
+        let values: Vec<str> = []
+        for part in text.split(",") {
+            let raw = part.trim()
+            if names.get_view(raw) is .Some(hex) { values.push(hex.to_owned()) }
+            else { values.push(hex_value(key, raw)?) }
+        }
+        if (key == "color" || key == "ink") && values.len() != 1 {
+            fail problem("E_COLOR", (key.clone(), text), "expected one color", [])
+        }
+        layer.insert(key.clone(), std.text.join(values, ", "))
+    }
+}
+
+priv fn groups(labels: str, sequence: str) -> Vec<str> fails { Invalid } {
+    let values = sequence.split(",")
+    let result: Vec<str> = []
+    if labels == "auto" {
+        let first = hex_color(color("yarn", values[0].trim())?)
+        for item in values { result.push(if hex_color(color("yarn", item.trim())?) == first { "main" } else { "accent" }) }
+    } else {
+        for raw in labels.split(",") {
+            let name = raw.trim()
+            if !slug(name) || name == "ink" || name == "auto" {
+                fail problem("E_GROUP", ("groups", name), "expected a group name other than ink or auto", ["main", "accent"])
+            }
+            result.push(name)
+        }
+    }
+    if result.len() != values.len() { fail problem("E_GROUP", ("groups", labels.clone()), "one label per yarn color", ["auto"]) }
+    result
+}
+
+priv fn luminance(c: Color) -> f64 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+priv fn hex_color(c: Color) -> str { std.text.to_hex([srgb(c.r), srgb(c.g), srgb(c.b)]) }
+
+// Reuse the actual dye, print, coverage and tone model. Fixed stratified samples
+// keep expansion independent of export resolution, profile and iteration order.
+priv fn estimate(r: Recipe, loops: Vec<LoopHit>) -> Color {
+    let sum = Color { r: 0.0, g: 0.0, b: 0.0 }
+    let count = r.threads.to_f64()
+    let side = std.num.max(128,surface_minimum(r))
+    for i in 0..16384 {
+        let u = ((i % 128).to_f64() + 0.5 + 0.5 * jitter(817, i)) * count / 128.0
+        let v = ((i / 128).to_f64() + 0.5 + 0.5 * jitter(163, i)) * count / 128.0
+        let index: u64 = 0
+        if !loops.is_empty() {
+            let x = (u*side.to_f64()/count).to_u64()
+            let y = (v*side.to_f64()/count).to_u64()
+            index = y*side+x
+            u = (x.to_f64()+0.5)*count/side.to_f64()
+            v = (y.to_f64()+0.5)*count/side.to_f64()
+        }
+        let s = surface(r, u, v, 2048.0 / count)
+        if !loops.is_empty() { s = raised(r,s,loops[index],u,v,2048.0/count) }
+        let c = s.dye
+        sum.r += c.r
+        sum.g += c.g
+        sum.b += c.b
+    }
+    Color { r: sum.r / 16384.0, g: sum.g / 16384.0, b: sum.b / 16384.0 }
+}
+
+priv struct DyeSlot { key: str, index: u64, light: f64 }
+
+priv fn dye_slots(fields: Map<str, str>, group: str) -> Vec<DyeSlot> fails { Invalid } {
+    let slots: Vec<DyeSlot> = []
+    for key in ["warp", "weft"] {
+        let sequence = token(fields, key)?
+        let labels = groups(token(fields, "${key}_groups")?, sequence)?
+        let colors = sequence.split(",")
+        for i in 0..labels.len() {
+            if labels[i] == group { slots.push(DyeSlot { key: key.clone(), index: i, light: luminance(color(key, colors[i].trim())?) }) }
+        }
+    }
+    if group == "ink" && token(fields, "print")? != "none" { slots.push(DyeSlot { key: "ink", index: 0, light: 1.0 }) }
+    slots
+}
+
+priv fn tint(mut fields: Map<str, str>, params: Vec<Parameter>) fails { Invalid } {
+    let group = fields.remove("group")
+    let mode = fields.remove("color_mode")
+    let target = fields.remove("color")
+    if target.is_none() {
+        if mode.is_some() || group.is_some() { fail problem("E_COLOR", ("color", ""), "group and color_mode require color", ["sage"]) }
+        let _ = dye_slots(fields, "main")?
+        return
+    }
+    // Freeze inferred roles before recoloring. Two slots can become the same
+    // HEX without becoming the same group for subsequent variant edits.
+    for key in ["warp", "weft"] {
+        let label = "${key}_groups"
+        let sequence = token(fields, key)?
+        if sequence.contains(",") && token(fields, label)? == "auto" {
+            fields.insert(label, std.text.join(groups("auto", sequence)?, ", "))
+        }
+    }
+    let selected = group ?? "main"
+    let slots = dye_slots(fields, selected)?
+    let kind = mode ?? "mean"
+    if kind != "mean" && kind != "direct" { fail problem("E_COLOR_MODE", ("color_mode", kind), "unknown color mode", ["mean", "direct"]) }
+    if slots.is_empty() { fail problem("E_GROUP", ("group", selected), "no matching yarns or active ink", []) }
+    let raw = target ?? ""
+    let goal = color("color", raw)?
+    let initial = recipe(fields, params)?
+    let grid = std.num.max(128,surface_minimum(initial))
+    let loops: Vec<LoopHit> = if kind == "mean" && selected == "main" { loop_field(initial,grid,grid.to_f64()/initial.tile_mm) } else { [] }
+    let avg = 0.0
+    for slot in slots { avg += slot.light }
+    avg /= slots.len().to_f64()
+    let center = goal
+    let best = fields.clone()
+    let error = 4.0
+    for _ in 0..6 {
+        for key in ["warp", "weft", "ink"] {
+            let items = token(fields, key)?.split(",")
+            for slot in slots {
+                if slot.key != key { continue }
+                // Keep relative light/dark yarn character without changing the weave.
+                let gain = 1.0 + 0.75 * (slot.light - avg) / (avg + 0.01)
+                let shade = Color { r: center.r * gain, g: center.g * gain, b: center.b * gain }
+                items[slot.index] = if kind == "direct" { raw.clone() } else { hex_color(shade) }
+            }
+            let clean: Vec<str> = []
+            for item in items { clean.push(item.trim()) }
+            fields.insert(key.clone(), std.text.join(clean, ", "))
+        }
+        // Accent selection must not compensate for unrelated background colors.
+        if kind == "direct" || selected != "main" { return }
+        let mean = estimate(recipe(fields, params)?,loops)
+        let dr = goal.r - mean.r
+        let dg = goal.g - mean.g
+        let db = goal.b - mean.b
+        let score = dr*dr + dg*dg + db*db
+        if score < error { best = fields.clone(); error = score }
+        if score < 0.0000001 { break }
+        center = Color { r: std.f64.clamp(center.r + dr, 0.0, 1.0), g: std.f64.clamp(center.g + dg, 0.0, 1.0), b: std.f64.clamp(center.b + db, 0.0, 1.0) }
+    }
+    overlay(mut fields, best)?
+}

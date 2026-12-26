@@ -1,0 +1,33 @@
+# Local compiler stores and interpreter caches
+.blood/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Build outputs and binaries (never tracked)
+out/
+/build/
+/dist/
+/release/
+*.exe
+*.zip
+*.tar.gz
+*.dylib
+csfiber
+
+# Generated maps, previews and measurement outputs
+*.png
+*.exr
+*.blend
+*.blend[0-9]*
+*.mp4
+*.mov
+*.log
+manifest.json
+quality.json
+recipe.fiber
+source.fiber
+
+# Editable example recipes stay tracked
+!/examples/**/recipe.fiber
+!/examples/**/source.fiber

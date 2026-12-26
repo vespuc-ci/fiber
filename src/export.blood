@@ -1,0 +1,29 @@
+namespace fiber
+
+// One descriptor per texture. All operations consume linear samples after
+// the declared color transform. Scalar multipliers use byte 128 as unity.
+@derive(std.Json)
+priv struct Layer {
+    role: str, file: str, purpose: str, pixels: u64, repeat_mm: f64,
+    color_space: str = "linear", bits: u64 = 8,
+    compose: str, scale: f64 = 1.0, bias: f64 = 0.0
+}
+
+priv fn layers(r: Recipe, n: u64) -> Vec<Layer> {
+    let mm = r.tile_mm
+    let maps: Vec<Layer> = [
+        Layer { role: "weave", file: "albedo.png", purpose: "base_color", pixels: n, repeat_mm: mm, color_space: "sRGB", compose: "set" },
+        Layer { role: "weave", file: "normal.png", purpose: "normal", pixels: n, repeat_mm: mm, compose: "tangent_opengl_y_plus" },
+        Layer { role: "weave", file: "height.png", purpose: "height_mm", pixels: n, repeat_mm: mm, bits: 16, compose: "alternative_to_normal", scale: height_scale(r) },
+        Layer { role: "weave", file: "roughness.png", purpose: "roughness", pixels: n, repeat_mm: mm, compose: "set" },
+        Layer { role: "weave", file: "metallic.png", purpose: "metallic", pixels: n, repeat_mm: mm, compose: "set" },
+        Layer { role: "weave", file: "ao.png", purpose: "local_occlusion", pixels: n, repeat_mm: mm, compose: "optional_separate" },
+        Layer { role: "weave", file: "sheen.png", purpose: "sheen_weight", pixels: n, repeat_mm: mm, compose: "set" },
+        Layer { role: "weave", file: "axis.png", purpose: "anisotropy", pixels: n, repeat_mm: mm, compose: "absolute_positive_v_negative_u", scale: 255.0 / 127.0, bias: -128.0 / 127.0 },
+    ]
+    if r.layered {
+        maps.push(Layer { role: "field", file: "field.png", purpose: "base_color", pixels: 256, repeat_mm: mm * 32.0, compose: "multiply", bias: 1.0 - 128.0 / 255.0 })
+        maps.push(Layer { role: "fiber", file: "fiber.png", purpose: "base_color", pixels: n, repeat_mm: mm, compose: "multiply", bias: 1.0 - 128.0 / 255.0 })
+    }
+    maps
+}

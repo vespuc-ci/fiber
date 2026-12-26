@@ -1,0 +1,6 @@
+Package {
+    name: "fiber"
+    entry: "fiber.main"
+    src: "src"
+    caps: [.Fs, .Env, .Stdio]
+}

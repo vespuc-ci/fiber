@@ -1,0 +1,6 @@
+# Portable linen variation, not a separate fabric model.
+extends = linen
+weave = twill
+warp = 24394E, 2D4761
+weft = 53667A
+slub = 0.42

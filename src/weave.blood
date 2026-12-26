@@ -1,0 +1,244 @@
+namespace fiber
+
+// All positions below are in pitches. Channel keys do not depend on color or px.
+@overflow(wrap)
+priv fn jitter(key: u64, index: u64) -> f64 {
+    let v = key + 0x9e3779b97f4a7c15 * (index + 1)
+    v = (v ^ (v >> 30)) * 0xbf58476d1ce4e5b9
+    v = (v ^ (v >> 27)) * 0x94d049bb133111eb
+    v = v ^ (v >> 31)
+    (v >> 32).to_f64() / 2147483648.0 - 1.0
+}
+
+priv fn smooth(t: f64) -> f64 { t * t * (3.0 - 2.0 * t) }
+priv fn frac(t: f64) -> f64 { t - std.f64.floor(t) }
+priv fn mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+priv fn noise(key: u64, coord: f64, period: u64) -> f64 {
+    let i = std.f64.floor(coord).to_u64()
+    mix(jitter(key, i % period), jitter(key, (i + 1) % period), smooth(frac(coord)))
+}
+
+priv fn over(r: Recipe, warp: bool, i: u64, j: u64) -> f64 {
+    let col = if warp { i } else { j }
+    let row = if warp { j } else { i }
+    let line = r.rows[row % r.rows.len()]
+    if (line.byte(col % line.len()) == 49) == warp { 1.0 } else { 0.0 }
+}
+
+@derive(Copy)
+priv struct Crown { h: f64, dye: Color, grain: f64, tone: f64 = 0.0, axis: f64 = 1.0, micro: f64 = 0.0 }
+@derive(Copy)
+priv struct Surface { h: f64, dye: Color, grain: f64, axis: f64, micro: f64, response: f64 }
+
+priv fn gain(px: f64) -> f64 { smooth(std.f64.clamp((px - 2.0) * 0.5, 0.0, 1.0)) }
+
+// A slub occupies part of a long cell and fades to zero before its ends.
+priv fn thickening(key: u64, t: f64) -> f64 {
+    let cell = std.f64.floor(t).to_u64()
+    let chance = jitter(key ^ 71, cell)
+    if chance < 0.48 { return 0.0 }
+    let center = 0.5 + 0.18 * jitter(key ^ 99, cell)
+    let length = 0.22 + 0.09 * jitter(key ^ 211, cell)
+    smooth(std.f64.maximum(0.0, 1.0 - std.f64.abs(frac(t) - center) / length)) * chance
+}
+
+// Random bands bend along the yarn. Wrap the longitudinal cells only:
+// varying the transverse coordinate must not shift the longitudinal seam.
+priv fn bands(key: u64, cross: f64, t: f64, period: u64) -> f64 {
+    let band = std.f64.floor(cross).to_u64()
+    mix(noise(key ^ (band * 7919), t, period), noise(key ^ ((band + 1) * 7919), t, period), smooth(frac(cross)))
+}
+
+priv const SLOW_DRIFT: f64 = 0.128
+priv const FAST_DRIFT: f64 = 0.036
+
+priv fn yarn_key(r: Recipe, warp: bool, i: u64) -> u64 {
+    r.seed ^ (i * 16381 + if warp { 731 } else { 104729 })
+}
+
+priv fn displacement(r: Recipe, offset: f64, bulge: f64) -> f64 {
+    r.variation * r.drift * (SLOW_DRIFT * offset + FAST_DRIFT * bulge)
+}
+
+// Index the exposed side in the rotating ply frame. Both indices wrap:
+// negative turns and a drifting strand can cross the cut independently.
+priv fn filaments(key: u64, phase: f64, lanes: u64, run: f64, cells: u64) -> f64 {
+    let x = frac(phase)*lanes.to_f64()
+    let i = std.f64.floor(x).to_u64()
+    mix(noise(key ^ (i*7919),run,cells), noise(key ^ (((i+1)%lanes)*7919),run,cells),smooth(frac(x)))
+}
+
+// Width is the physical spacing of visible bundles, not a single hair.
+// Nested bands lose contrast separately as their projected span shrinks.
+priv fn bundles(r: Recipe, key: u64, phase: f64, t: f64, span: f64, circumference: f64, pixels: f64) -> f64 {
+    let cells = std.num.max(1,(span/r.fiber_length+0.5).to_u64())
+    let lanes = std.num.max(2,(circumference/(2.4*r.fiber_width)+0.5).to_u64())
+    let step = std.f64.minimum(pixels/lanes.to_f64(), pixels*span/(circumference*cells.to_f64()))
+    if step <= 2.0 { return 0.0 }
+    let run = t*cells.to_f64()
+    let wander = noise(key ^ 2701,run*2.0,cells*2)
+    let loose = 1.0-r.fiber_alignment
+    let local = phase + (0.045+0.52*loose)*wander/lanes.to_f64()
+    let clump = filaments(key ^ 4151,local,lanes,run,cells)
+    let split = local+(0.12+0.25*loose)*clump/lanes.to_f64()
+    let wisps = if step > 3.0 { gain(step/1.5)*filaments(key ^ 8527,split,lanes*2,run*3.0,cells*3) } else { 0.0 }
+    let fine = if step > 4.8 { gain(step/2.4)*filaments(key ^ 6217,phase-0.32*loose*wander/lanes.to_f64(),lanes*3,run*4.0,cells*4) } else { 0.0 }
+    let cover = smooth(std.f64.clamp(r.fiber_density+0.31*wander,0.0,1.0))
+    r.variation*r.fiber_density*(0.34+0.66*cover)*(0.44*gain(step)*clump+0.81*wisps+0.72*fine)
+}
+
+// Rounded, compressed yarn with a slowly varying axis in pitch space.
+priv fn yarn(r: Recipe, warp: bool, i: u64, d: f64, along: f64, pitch_px: f64) -> Crown {
+    let spec = if warp { r.vertical } else { r.horizontal }
+    let n = if warp { r.horizontal.count } else { r.threads }
+    let key = yarn_key(r,warp,i)
+    let t = along + n.to_f64() - 0.5
+    let j = std.f64.floor(t).to_u64() % n
+    let crimp = mix(over(r, warp, i, j), over(r, warp, i, (j + 1) % n), smooth(frac(t)))
+    let slow = n / 4
+    let t_slow = along * slow.to_f64() / n.to_f64()
+    let offset = noise(key ^ 901, t_slow, slow)
+    let bulge = noise(key ^ 107, along, n)
+    let drift = displacement(r,offset,bulge)
+    let slub = r.variation * r.slub * thickening(key, along * std.num.max(1, n / 8).to_f64() / n.to_f64())
+    let size = r.variation * r.width_variation * (0.24 * noise(key ^ 37, t_slow, slow) + 0.105 * bulge + 0.105 * jitter(key, 11))
+    let fill = spec.diameter * spec.count.to_f64() / r.tile_mm
+    let radius = std.f64.minimum(0.79, 0.54 * fill * (1.0 + size + 0.42 * slub))
+    // Let loose ends change the outline before testing coverage, without
+    // extending the support beyond the neighbour search bound.
+    if r.fiber_density > 0.0 && std.f64.abs(d-drift) > radius*0.64 && std.f64.abs(d-drift) < radius*1.19 {
+        let side: u64 = if d > drift { 397 } else { 733 }
+        let cells = std.num.max(1,(2.0*r.tile_mm/r.fiber_length+0.5).to_u64())
+        let edge = noise(key ^ side,along*cells.to_f64()/n.to_f64(),cells)
+        let weight = smooth(std.f64.clamp((std.f64.abs(d-drift)/radius-0.64)*4.0,0.0,1.0))
+        radius = std.f64.minimum(0.79,radius*(1.0+0.18*weight*edge*r.variation*r.fuzz*r.fiber_density*gain(pitch_px*spec.count.to_f64()/cells.to_f64())))
+    }
+    let u = (d - drift) / radius
+    let c = if warp { r.warp[i % r.warp.len()] } else { r.weft[i % r.weft.len()] }
+    if std.f64.abs(u) >= 1.0 { return Crown { h: 0.0, grain: 0.0, dye: c } }
+    let q = 1.0 - u * u
+    let crown = std.f64.sqrt(q) * (0.77 + 0.23 * q)
+    if r.flattening > 0.0 {
+        crown = mix(crown, 0.69 * std.f64.sqrt(1.0 - u*u*u*u*u*u), r.flattening)
+    }
+    let width_px = pitch_px * radius
+    let bend = 0.23 * offset + 0.095 * noise(key ^ 373, along, n)
+    let tilt = 1.0
+    let ridge = 0.0
+    let phase = 0.5 * (u + 1.0)
+    let axial_px = pitch_px * spec.count.to_f64() / std.f64.maximum(1.0, std.f64.abs(spec.turns))
+    if spec.turns != 0.0 || spec.plies > 1.0 {
+        // Unroll the visible half of the bundle. Each period has its own
+        // rounded crown; integer turns bring every strand back at the cut.
+        let turns = spec.turns * along / n.to_f64()
+        let start = 0.5 * jitter(key, 271)
+        let angle = 0.5 + 0.34*u + 0.16*u*u*u + turns + start + r.variation*(0.32*bend + 0.054*bulge)
+        let cycles = if spec.plies > 1.0 { spec.plies } else { 2.0 }
+        let weight = gain(std.f64.minimum(2.0*width_px, axial_px) / cycles)
+        let local = 2.0*frac(angle * cycles) - 1.0
+        let lobe = std.f64.sqrt(1.05 - local*local) - 0.82
+        let strength = if spec.plies > 1.0 { 0.28 } else { 0.0 }
+        if spec.turns != 0.0 {
+            strength += 0.18*r.twist
+            tilt -= 0.55*r.twist*weight
+            bend += 0.24*r.twist*weight*std.f64.sin(6.283185307179586*angle)
+        }
+        ridge = weight*strength*lobe
+        phase = angle
+    }
+    if r.melange > 0.0 {
+        // Periodic dye on the bundle, with a slower mottled fiber band.
+        let dye = gain(width_px / 2.8) * bands(key ^ 6691, (u+bend+2.0)*2.8, t_slow, slow)
+        let thread = gain(std.f64.minimum(2.0*width_px,axial_px)/6.0) * noise(key ^ 547, 6.0 * frac(phase), 6)
+        let shade = r.melange * (0.57*dye + 0.32*thread)
+        c = Color { r: c.r*(1.0+0.90*shade), g: c.g*(1.0+0.72*shade), b: c.b*(1.0+0.38*shade) }
+    }
+    let flax = if width_px > 9.0 { gain(width_px / 4.5) * bands(key ^ 167, (u + bend + 2.0) * 4.5, along, n) } else { 0.0 }
+    let hair = if width_px > 13.0 { gain(width_px / 6.5) * bands(key ^ 1317, (u - bend + 2.0) * 6.5, along * 4.0, n * 4) } else { 0.0 }
+    let fibre = r.variation * (flax + 1.55 * r.fuzz * hair)
+    let tuft = 0.0
+    if r.fiber_density > 0.0 {
+        tuft = bundles(r,key,phase,along/n.to_f64(),r.tile_mm,2.0*spec.diameter,std.f64.minimum(4.0*width_px,axial_px))
+        fibre *= 1.0-0.68*r.fiber_density
+        tilt *= 1.0-r.fiber_density*(1.0-r.fiber_alignment)*(0.44+0.22*std.f64.abs(tuft))
+    }
+    let yarn_tint = r.variation * r.yarn_tone * (0.44 * jitter(key, 3) + 0.67 * noise(key ^ 607, t_slow, slow) + 0.35 * bulge)
+    let lift = (r.crimp - 0.5) * (crimp - 0.5) * (0.65 + 0.17*r.variation*offset)
+    let raw = (0.39 + 0.37 * crimp + 0.34 * size + 0.15 * slub + 0.088 * fibre + lift + ridge) * crown
+    if r.fiber_density > 0.0 { raw += tuft*crown*std.f64.minimum(0.13,0.32*r.fiber_width/ground_scale(r)) }
+    // Preserve binding lift even when the crossing yarn is much thicker.
+    let ratio = spec.diameter / std.f64.maximum(r.diameter_mm, r.horizontal.diameter)
+    if ratio < 1.0 { raw *= mix(ratio, 1.0, crimp) }
+    // Compress only tall slubs, with continuous slope at the knee.
+    let h = if raw > 0.9 { 0.9 + 0.1 * (raw - 0.9) / (raw - 0.8) } else { raw }
+    // Independent dye flecks follow this yarn, never its dye or the pixel grid.
+    let micro = if r.layered && width_px > 7.0 {
+        let cross = u + 0.6 * bend + 2.0
+        let fine = gain(width_px / 3.5) * bands(key ^ 8311, cross * 3.5, along * 3.0, n * 3)
+        let silk = gain(width_px / 7.5) * bands(key ^ 8713, cross * 7.5, along * 2.0, n * 2)
+        r.variation * r.fiber_tone * (0.24 * fine + 0.24 * silk)
+    } else { 0.0 }
+    if r.fiber_density > 0.0 {
+        micro = mix(micro,0.0,0.76*r.fiber_density)+0.17*r.fiber_tone*tuft
+        fibre += tuft
+    }
+    Crown { h: std.f64.maximum(0.0,h), grain: fibre + ridge, dye: c, tone: yarn_tint + 1.36 * r.fiber_tone * fibre + ridge, micro, axis: tilt }
+}
+
+// Radius + absolute drift <= 0.954 pitch. Only the nearer neighbor can reach.
+priv fn strand(r: Recipe, warp: bool, across: f64, along: f64, pitch_px: f64) -> Crown {
+    let cell = std.f64.floor(across).to_u64()
+    let d = frac(across) - 0.5
+    let a = yarn(r, warp, cell, d, along, pitch_px)
+    if std.f64.abs(d) < 0.046 { return a }
+    let count = if warp { r.threads } else { r.horizontal.count }
+    let b = if d < 0.0 {
+        yarn(r, warp, (cell + count - 1) % count, d + 1.0, along, pitch_px)
+    } else {
+        yarn(r, warp, (cell + 1) % count, d - 1.0, along, pitch_px)
+    }
+    if b.h > a.h { b } else { a }
+}
+
+priv fn print_coverage(r: Recipe, x: f64, y: f64, pitch_px: f64) -> f64 {
+    if r.pattern == "none" { return 0.0 }
+    let k = r.repeats.to_f64() / r.threads.to_f64()
+    let u = std.f64.abs(frac(x * k) - 0.5)
+    let v = std.f64.abs(frac(y * k) - 0.5)
+    let distance = if r.pattern == "dots" { std.f64.sqrt(u * u + v * v) - 0.22 }
+    else if r.pattern == "diamond" { (std.f64.abs(u + v - 0.5) - 0.057) * 0.70710678 }
+    else { (std.f64.abs(frac(y * k + u + 0.38) - 0.5) - 0.12) * 0.70710678 }
+    smooth(std.f64.clamp(0.5 - distance * pitch_px / k, 0.0, 1.0))
+}
+
+// A wrapped value field in normalized tile coordinates, independent of yarn IDs.
+priv fn field(key: u64, x: f64, y: f64, cells: u64) -> f64 {
+    let row = y * cells.to_f64()
+    let i = std.f64.floor(row).to_u64()
+    let col = x * cells.to_f64()
+    mix(noise(key ^ (i * 1429), col, cells), noise(key ^ (((i + 1) % cells) * 1429), col, cells), smooth(frac(row)))
+}
+
+priv fn surface(r: Recipe, x: f64, y: f64, pitch_px: f64) -> Surface {
+    let ratio = r.horizontal.count.to_f64() / r.threads.to_f64()
+    let row = y * ratio
+    let a = strand(r, true, x, row, pitch_px)
+    let b = strand(r, false, row, x, pitch_px / ratio)
+    let s = if a.h > b.h { a } else { b }
+    // Opaque backing where both crowns taper away. Avoid a color jump at
+    // the boundary between two empty supports. No lighting baked into dye.
+    let coverage = smooth(std.f64.minimum(1.0, s.h * 8.0))
+    let ink = print_coverage(r, x, y, pitch_px) * coverage
+    let backing = r.weft[std.f64.floor(row).to_u64() % r.weft.len()]
+    let red = mix(mix(backing.r, s.dye.r, coverage), r.ink.r, ink)
+    let green = mix(mix(backing.g, s.dye.g, coverage), r.ink.g, ink)
+    let blue = mix(mix(backing.b, s.dye.b, coverage), r.ink.b, ink)
+    let tone = std.f64.maximum(0.18, 1.0 + 0.38 * s.tone * coverage)
+    let k = tone / std.f64.maximum(1.0, tone * std.f64.maximum(red, std.f64.maximum(green, blue)))
+    Surface {
+        h: s.h, response: s.h, grain: coverage * s.grain,
+        micro: coverage * s.micro,
+        axis: std.f64.clamp((a.h - b.h) * 4.0, -1.0, 1.0) * coverage * s.axis,
+        dye: Color { r: red * k, g: green * k, b: blue * k },
+    }
+}

@@ -1,0 +1,107 @@
+namespace fiber
+
+@derive(std.Json)
+priv struct InspectionSpec {
+    commands: Vec<str> = ["preview RECIPE NEW_DIR [SIZE]", "swatch RECIPE NEW_DIR [SIZE]", "explore RECIPE NEW_DIR [SIZE] --vary KEY=MIN:MAX [--vary ...] [--count N] [--seed N]", "quality BAKE_DIR"],
+    preview_pixels: u64 = 384, preview_bounds: Vec<u64> = [128, 512], span_mm: f64 = 18.0,
+    count: u64 = 6, count_bounds: Vec<u64> = [1, 24], seed: str = "42", vary: Vec<str>,
+    range: str = "0 <= MIN < MAX <= 1; single recipe. Each control changes its documented targets. Explicit technical overrides win. Exploration seed never replaces the cloth seed.",
+    quality: str = "Automatic per bake and on demand: density, native PNG integrity, normal length and hemisphere, metallic, signed axis, wrap steps vs interior. Warnings are not aesthetic scores."
+}
+
+priv fn inspection_spec(params: Vec<Parameter>) -> InspectionSpec {
+    let keys: Vec<str> = []
+    for c in controls() { keys.push(c.name.clone()) }
+    for p in params { if p.unit == "ratio" && !keys.contains(p.name) { keys.push(p.name.clone()) } }
+    InspectionSpec { vary: keys }
+}
+
+@derive(std.Json)
+priv struct Span { key: str, low: f64, high: f64 }
+priv struct Options { size: u64, count: u64, seed: u64, ranges: Vec<Span> }
+
+priv fn inspection_options(args: Vec<str>, params: Vec<Parameter>) -> Options fails { Invalid } {
+    if args.len() < 3 || args[1].starts_with("--") || args[2].starts_with("--") { fail usage(args) }
+    let spec = inspection_spec(params)
+    let opts = Options { size: spec.preview_pixels, count: spec.count, seed: 42, ranges: [] }
+    let seen: Set<str> = Set.new()
+    let i: u64 = 3
+    if i < args.len() && !args[i].starts_with("--") { opts.size = integer("SIZE", args[i])?; i += 1 }
+    if opts.size < spec.preview_bounds[0] || opts.size > spec.preview_bounds[1] {
+        fail problem("E_SIZE", ("SIZE", "${opts.size}"), "CPU preview requires 128..512 pixels", ["384"])
+    }
+    while i < args.len() {
+        if args[0] != "explore" || i + 1 >= args.len() { fail usage(args) }
+        let flag = args[i]
+        let v = args[i + 1]
+        i += 2
+        if flag != "--vary" && !seen.insert(flag.clone()) { fail usage(args) }
+        if flag == "--seed" { opts.seed = integer("--seed", v)?; continue }
+        if flag == "--count" {
+            opts.count = integer("--count", v)?
+            if opts.count < 1 || opts.count > 24 { fail problem("E_COUNT", (flag.clone(), v.clone()), "expected 1..24 samples", ["6"]) }
+            continue
+        }
+        if flag != "--vary" { fail usage(args) }
+        let pair = v.split("=")
+        if pair.len() != 2 || !spec.vary.contains(pair[0]) || !seen.insert(pair[0].clone()) {
+            fail problem("E_VARY", ("--vary", v.clone()), "expected a unique KEY=MIN:MAX", spec.vary)
+        }
+        let ends = pair[1].split(":")
+        if ends.len() != 2 { fail problem("E_VARY", ("--vary", v.clone()), "expected KEY=MIN:MAX", ["sheen=0.1:0.6"]) }
+        let low = decimal(pair[0], ends[0])?
+        let high = decimal(pair[0], ends[1])?
+        if low < 0.0 || high > 1.0 || low >= high { fail problem("E_RANGE", (pair[0].clone(), pair[1].clone()), "expected 0 <= MIN < MAX <= 1", ["0:1"]) }
+        opts.ranges.push(Span { key: pair[0].clone(), low, high })
+    }
+    if args[0] == "explore" && opts.ranges.is_empty() { fail problem("E_VARY", ("--vary", ""), "choose at least one range", ["contrast=0:1"]) }
+    opts
+}
+
+// Hash each parameter independently: adding a range or increasing count does not reshuffle earlier samples.
+priv fn draws(opts: Options, index: u64) -> Map<str, str> {
+    let values: Map<str, str> = Map.new()
+    for span in opts.ranges {
+        let stream = opts.seed ^ std.hash.crc32(std.bytes.of_str(span.key)).to_u64()
+        let t = 0.5 + 0.5 * jitter(stream, index)
+        let x = std.f64.clamp(mix(span.low, span.high, t), span.low, span.high)
+        values.insert(span.key.clone(), "$x")
+    }
+    values
+}
+
+priv fn explore(doc: Document, source: str, opts: Options, params: Vec<Parameter>) -> Document fails { Invalid } {
+    if doc.collection { fail problem("E_EXPLORE", ("recipe", "collection"), "select one material to explore", []) }
+    let original = parse(source, "preset", params)?
+    let entries: Vec<Entry> = []
+    let full = ""
+    let unique: Set<str> = Set.new()
+    for i in 0..opts.count {
+        let values = draws(opts, i)
+        let fields = doc.entries[0].fields.clone()
+        // Replace an authored coarseness rather than multiplying its scale twice.
+        if values.contains("coarseness") { overlay(mut fields, doc.inherited_scale)? }
+        for c in controls() {
+            if !values.contains(c.name) || c.name == "sheen" { continue }
+            let free = false
+            for key in c.affects {
+                if values.contains(key) { continue }
+                if original.contains(key) { values.insert(key.clone(), token(original, key)?) }
+                else if key == "weft_diameter_mm" && decimal(key, token(fields,key)?)? == 0.0 { continue }
+                else if key.starts_with("loop_") && !values.contains("loopiness") && decimal("loopiness",token(fields,"loopiness")?)? == 0.0 { continue }
+                else if key.starts_with("fiber_") && key.ends_with("_mm") && !values.contains("fiber_density") && decimal("fiber_density",token(fields,"fiber_density")?)? == 0.0 { continue }
+                else { free = true }
+            }
+            if !free { fail problem("E_VARY", ("--vary", c.name.clone()), "all targets pinned; vary technical keys instead", c.affects) }
+        }
+        apply_settings(mut fields, values)?
+        let _ = recipe(fields, params)?
+        let text = expanded(fields, params)?
+        if !unique.insert(text.clone()) { fail problem("E_VARY", ("sample", "${i+1}"), "duplicate resolved alternative; widen the range", []) }
+        let name = if i < 9 { "v0${i+1}" } else { "v${i+1}" }
+        full.push("[variant $name]\n$text\n")
+        if full.len() > 65536 { fail problem("E_INPUT", ("expanded_bytes", "${full.len()}"), "reduce count to keep the sheet recipe within 64 KiB", []) }
+        entries.push(Entry { name, fields, full: text })
+    }
+    Document { entries, full, collection: true }
+}

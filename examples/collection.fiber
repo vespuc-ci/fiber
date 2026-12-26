@@ -1,0 +1,24 @@
+preset = linen
+palette = palettes/studio.palette
+seed = 42
+
+[variant sage]
+color = sage
+
+[variant lagoon]
+color = lagoon
+
+[variant clay]
+color = clay
+
+[variant plum]
+color = plum
+
+[variant sand]
+color = #D1B898
+
+[variant twill]
+color = lagoon
+weave = twill
+coarseness = 0.8
+slub = 0.32

@@ -1,0 +1,189 @@
+namespace fiber
+
+@derive(Copy)
+priv struct Color { r: f64, g: f64, b: f64 }
+@derive(Copy)
+priv struct YarnSpec { count: u64, diameter: f64, turns: f64, plies: f64 }
+
+priv struct Recipe {
+    vertical: YarnSpec, horizontal: YarnSpec,
+    fiber_density: f64, fiber_width: f64, fiber_length: f64, fiber_alignment: f64,
+    loopiness: f64, loop_yarn: str, loop_size: f64, loop_height: f64, loop_curl: f64, loop_variation: f64, loop_clustering: f64,
+    twist: f64, flattening: f64, crimp: f64, melange: f64,
+    layered: bool = false,
+    seed: u64, threads: u64, tile_mm: f64, diameter_mm: f64, variation: f64,
+    width_variation: f64, drift: f64, slub: f64, fiber_tone: f64, fuzz: f64,
+    yarn_tone: f64, field_tone: f64, sheen: f64, anisotropy: f64, compression: f64, polish: f64,
+    warp: Vec<Color>, weft: Vec<Color>, rows: Vec<str>,
+    pattern: str, repeats: u64, ink: Color
+}
+
+@derive(std.Json)
+priv struct Invalid {
+    code: str, field: str, value: str, rule: str, alternatives: Vec<str> = [], message: str = ""
+}
+
+priv fn problem(code: str, input: (str, str), rule: str, options: Vec<str>) -> Invalid {
+    let (key, value) = input
+    Invalid { code: code.clone(), field: key.clone(), value: value.clone(), rule: rule.clone(),
+        message: "$key = $value: $rule", alternatives: options.clone() }
+}
+
+priv fn integer(key: str, v: str) -> u64 fails { Invalid } {
+    std.num.parse_u64(v) catch {
+        std.Malformed { .. } => fail problem("E_INTEGER", (key.clone(), v.clone()), "expected an unsigned decimal integer", []),
+        std.Overflow { .. } => fail problem("E_INTEGER", (key.clone(), v.clone()), "maximum is 18446744073709551615", []),
+    }
+}
+
+priv fn decimal(key: str, v: str) -> f64 fails { Invalid } {
+    let x = std.num.parse_f64(v) catch {
+        std.Malformed { .. } => fail problem("E_NUMBER", (key.clone(), v.clone()), "expected a decimal number", [])
+    }
+    if !std.f64.is_finite(x) { fail problem("E_NUMBER", (key.clone(), v.clone()), "expected a finite number", []) }
+    x
+}
+
+priv fn color(key: str, text: str) -> Color fails { Invalid } {
+    let bytes = std.text.from_hex(text) catch {
+        std.Malformed { .. } => fail problem("E_COLOR", (key.clone(), text.clone()), "expected six hex digits", ["C3AC8C"])
+    }
+    if text.len() != 6 || bytes.len() != 3 {
+        fail problem("E_COLOR", (key.clone(), text.clone()), "expected six hex digits", ["C3AC8C"])
+    }
+    Color { r: linearize(bytes[0]), g: linearize(bytes[1]), b: linearize(bytes[2]) }
+}
+
+priv fn linearize(c: u8) -> f64 {
+    let s = c.to_f64() / 255.0
+    if s <= 0.04045 { s / 12.92 } else { std.f64.pow((s + 0.055) / 1.055, 2.4) }
+}
+
+priv fn palette(key: str, text: str, count: u64) -> Vec<Color> fails { Invalid } {
+    let colors: Vec<Color> = []
+    for part in text.split(",") { colors.push(color(key, part.trim())?) }
+    if colors.is_empty() || count % colors.len() != 0 {
+        fail problem("E_PALETTE", (key.clone(), text.clone()), "sequence length must divide threads ($count)", ["C3AC8C"])
+    }
+    colors
+}
+
+// A cell of 1 means warp over weft. Each yarn has to bind on both faces.
+priv fn weave(name: str, count: u64, picks: u64) -> Vec<str> fails { Invalid } {
+    let mask = match name {
+        "plain" => "10/01",
+        "twill" => "1100/0110/0011/1001",
+        "basket" => "1100/1100/0011/0011",
+        "herringbone" => "11001100/01101001/00110011/10010110",
+        "satin" => "01111/11011/11110/10111/11101",
+        _ => name.clone(),
+    }
+    let rows = mask.split("/")
+    if rows.len() < 2 || rows[0].len() < 2 {
+        fail problem("E_WEAVE", ("weave", name.clone()), "expected a weave name or binary matrix", ["plain", "10/01"])
+    }
+    let w = rows[0].len()
+    if count % w != 0 {
+        fail problem("E_WEAVE_DIMS", ("threads", "$count"), "warp count must be divisible by $w for $name", [])
+    }
+    if picks % rows.len() != 0 {
+        fail problem("E_WEAVE_DIMS", ("weft_threads", "$picks"), "resolved weft count must be divisible by ${rows.len()} for $name", [])
+    }
+    for row in rows {
+        if row.len() != w || !row.contains("1") || !row.contains("0") {
+            fail problem("E_WEAVE", ("weave", name.clone()), "must be rectangular and bind every row", ["10/01"])
+        }
+    }
+    for i in 0..w {
+        let ones: u64 = 0
+        for row in rows {
+            let c = row.byte(i)
+            if c == 49 { ones += 1 } else if c != 48 {
+                fail problem("E_WEAVE", ("weave", name.clone()), "expected only 1 and 0 in rows", ["10/01"])
+            }
+        }
+        if ones == 0 || ones == rows.len() {
+            fail problem("E_WEAVE", ("weave", name.clone()), "must bind every column", ["10/01"])
+        }
+    }
+    rows
+}
+
+priv fn token<T: std.Clone>(fields: Map<str, T>, key: str) -> T fails { Invalid } {
+    fields.get(key) catch { NotFound { .. } => fail problem("E_MISSING", (key.clone(), ""), "missing required value", []) }
+}
+
+priv fn recipe(fields: Map<str, str>, params: Vec<Parameter>) -> Recipe fails { Invalid } {
+    let numbers: Map<str, f64> = Map.new()
+    for p in params {
+        let v = token(fields, p.name)?
+        if p.kind == "enum" && !p.choices.contains(v) {
+            fail problem("E_CHOICE", (p.name.clone(), v), "expected one of the listed choices", p.choices)
+        }
+        if p.kind != "integer" && p.kind != "number" { continue }
+        let x = if p.kind == "integer" { integer(p.name, v)?.to_f64() } else { decimal(p.name, v)? }
+        if !p.bounds.is_empty() && (x < p.bounds[0] || x > p.bounds[1]) {
+            fail problem("E_RANGE", (p.name.clone(), v), "expected ${p.bounds[0]}..${p.bounds[1]} ${p.unit}", [p.default_value.clone()])
+        }
+        numbers.insert(p.name.clone(), x)
+    }
+    let n = token(numbers, "threads")?.to_u64()
+    let tile = token(numbers, "tile_mm")?
+    let diameter = token(numbers, "diameter_mm")?
+    let picks = token(numbers,"weft_threads")?.to_u64()
+    if picks == 0 { picks = n }
+    if picks < 4 { fail problem("E_RANGE", ("weft_threads", "$picks"), "expected 0 (inherit) or 4..512", ["0"]) }
+    let wd = token(numbers,"weft_diameter_mm")?
+    if wd == 0.0 { wd = diameter }
+    for key in ["warp_turns", "weft_turns"] {
+        let value = token(numbers,key)?
+        if std.f64.floor(value) != value { fail problem("E_INTEGER", (key.clone(), "$value"), "whole signed turns required for a seamless repeat", ["-12", "0", "12"]) }
+    }
+    for warp in [true, false] {
+        let key = if warp { "diameter_mm" } else { "weft_diameter_mm" }
+        let count = if warp { n } else { picks }
+        let d = if warp { diameter } else { wd }
+        let fill = d * count.to_f64() / tile
+        if fill < 0.7 || fill > 1.1 {
+            if !warp && token(numbers,key)? == 0.0 {
+                fail problem("E_RANGE", (key,"0"), "inherited diameter_mm ($d mm) does not fit weft pitch; set weft_diameter_mm to 70–110% of $tile mm / $count", ["${tile/count.to_f64()}"])
+            }
+            fail problem("E_RANGE", (key, "$d"), "expected 70–110% of pitch ($tile mm / $count)", ["${tile / count.to_f64()}"])
+        }
+    }
+    let loops = token(numbers,"loopiness")?
+    let span = token(numbers,"loop_size_mm")?
+    let rise = token(numbers,"loop_height_mm")?
+    if loops > 0.0 {
+        let pitch = tile / std.num.max(n,picks).to_f64()
+        let low = std.f64.maximum(0.5*pitch, LOOP_MIN_PX*tile/4096.0)
+        let high = std.f64.minimum(4.0*pitch, 0.25*tile)
+        if span < low || span > high {
+            fail problem("E_RANGE", ("loop_size_mm", "$span"), "active loops require $low..$high mm for these pitches and a bake up to 4096 px", ["$low", "$high"])
+        }
+        if rise > span { fail problem("E_RANGE", ("loop_height_mm", "$rise"), "lift must not exceed loop_size_mm ($span mm)", ["${span*0.25}"]) }
+    }
+    let fibers = token(numbers,"fiber_density")?
+    let length = token(numbers,"fiber_length_mm")?
+    let width = token(numbers,"fiber_width_mm")?
+    if fibers > 0.0 && length < 2.0*width {
+        fail problem("E_RANGE", ("fiber_length_mm", "$length"), "active fiber runs need at least twice fiber_width_mm ($width mm)", ["${2.0*width}"])
+    }
+    Recipe {
+        fiber_density: fibers, fiber_width: width, fiber_length: length, fiber_alignment: token(numbers,"fiber_alignment")?,
+        loopiness: loops, loop_yarn: token(fields,"loop_yarn")?, loop_size: span, loop_height: rise, loop_curl: token(numbers,"loop_curl")?,
+        loop_variation: token(numbers,"loop_variation")?, loop_clustering: token(numbers,"loop_clustering")?,
+        vertical: YarnSpec { count: n, diameter, turns: token(numbers,"warp_turns")?, plies: token(numbers,"warp_plies")? },
+        horizontal: YarnSpec { count: picks, diameter: wd, turns: token(numbers,"weft_turns")?, plies: token(numbers,"weft_plies")? },
+        twist: token(numbers,"twist")?, flattening: token(numbers,"flattening")?, crimp: token(numbers,"crimp")?, melange: token(numbers,"melange")?,
+        threads: n, tile_mm: tile, diameter_mm: diameter, seed: integer("seed", token(fields, "seed")?)?,
+        variation: token(numbers, "variation")?, width_variation: token(numbers, "width_variation")?,
+        drift: token(numbers, "drift")?, slub: token(numbers, "slub")?, fuzz: token(numbers, "fuzz")?,
+        fiber_tone: token(numbers, "fiber_tone")?, yarn_tone: token(numbers, "yarn_tone")?,
+        field_tone: token(numbers, "field_tone")?, sheen: token(numbers, "sheen")?,
+        compression: token(numbers, "compression")?, polish: token(numbers, "polish")?,
+        anisotropy: token(numbers, "anisotropy")?, repeats: token(numbers, "repeats")?.to_u64(),
+        warp: palette("warp", token(fields, "warp")?, n)?, weft: palette("weft", token(fields, "weft")?, picks)?,
+        rows: weave(token(fields, "weave")?, n, picks)?, pattern: token(fields, "print")?, ink: color("ink", token(fields, "ink")?)?
+    }
+}

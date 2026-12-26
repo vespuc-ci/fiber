@@ -1,0 +1,162 @@
+namespace fiber
+
+priv fn quantize(x: f64) -> u8 {
+    (std.f64.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u8()
+}
+
+priv fn srgb(x: f64) -> u8 {
+    if x <= 0.0031308 { quantize(12.92 * x) }
+    else { quantize(1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055) }
+}
+
+// 2x2 integration in linear light. Carry only one 16-bit height plane
+// across passes; every derivative uses that exact exported field.
+priv fn bake(r: Recipe, n: u64, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pitch_px = n.to_f64() / r.threads.to_f64()
+    let loops = loop_field(r, n, n.to_f64()/r.tile_mm)
+
+    let heights: Vec<u16> = Vec.with_capacity(n * n)
+    let albedo = std.bytes.Bytes.with_capacity(n * (3 * n + 1))
+    let rough = std.bytes.Bytes.with_capacity(n * (n + 1))
+    let axis = std.bytes.Bytes.with_capacity(n * (n + 1))
+    let sheen = std.bytes.Bytes.with_capacity(n * (n + 1))
+    let disp = std.bytes.Bytes.with_capacity(n * (2 * n + 1))
+    let micro = std.bytes.Bytes.with_capacity(if r.layered { n * (n + 1) } else { 0 })
+    for y in 0..n {
+        albedo.push_byte(0)
+        rough.push_byte(0)
+        axis.push_byte(0)
+        sheen.push_byte(0)
+        disp.push_byte(0)
+        if r.layered { micro.push_byte(0) }
+        for x in 0..n {
+            let red: f64 = 0.0
+            let green: f64 = 0.0
+            let blue: f64 = 0.0
+            let height: f64 = 0.0
+            let grain: f64 = 0.0
+            let direction: f64 = 0.0
+            let flecks: f64 = 0.0
+            for sample in 0..4 {
+                let u = (x.to_f64() + 0.25 + 0.5 * (sample % 2).to_f64()) / pitch_px
+                let v = (y.to_f64() + 0.25 + 0.5 * (sample / 2).to_f64()) / pitch_px
+                let s = surface(r, u, v, pitch_px)
+                red += s.dye.r
+                green += s.dye.g
+                blue += s.dye.b
+                height += s.h
+                grain += s.grain
+                direction += s.axis
+                flecks += s.micro
+            }
+            // Rasterized arches have a continuous edge falloff. Composite the
+            // visible strand once over the integrated ground, in linear light.
+            let top = height * 0.25
+            if !loops.is_empty() {
+                let ground = Surface { dye: Color { r: red*0.25, g: green*0.25, b: blue*0.25 },
+                    h: top, response: top, grain: grain*0.25, micro: flecks*0.25, axis: direction*0.25 }
+                let s = raised(r,ground,loops[y*n+x],(x.to_f64()+0.5)/pitch_px,(y.to_f64()+0.5)/pitch_px,pitch_px)
+                red = 4.0*s.dye.r
+                green = 4.0*s.dye.g
+                blue = 4.0*s.dye.b
+                height = 4.0*s.h
+                top = s.response
+                grain = 4.0*s.grain
+                direction = 4.0*s.axis
+                flecks = 4.0*s.micro
+            }
+            albedo.push_byte(srgb(red * 0.25))
+            albedo.push_byte(srgb(green * 0.25))
+            albedo.push_byte(srgb(blue * 0.25))
+            let code = (std.f64.clamp(height * 0.25, 0.0, 1.0) * 65535.0 + 0.5).to_u16()
+            heights.push(code)
+            disp.push_u16_be(code)
+            let pile = grain * 0.25
+            rough.push_byte(quantize(0.79 - 0.23 * top + 0.085 * pile + 0.08 * r.compression - 0.54 * r.polish))
+            sheen.push_byte(quantize(r.sheen * (0.55 + 0.38 * top + r.variation * r.fuzz * (0.42 + 0.23 * pile))))
+            // Signed axis strength, averaged across the footprint. Byte 128 is neutral.
+            axis.push_byte((128.5 + 127.0 * r.anisotropy * (direction * 0.25)).to_u8())
+            if r.layered { micro.push_byte(std.f64.clamp(128.5 + 255.0 * flecks * 0.25,0.0,255.0).to_u8()) }
+        }
+    }
+    png(std.path.join(dir, "albedo.png"), n, 8, true, albedo.view_of())?
+    png(std.path.join(dir, "roughness.png"), n, 8, false, rough.view_of())?
+    png(std.path.join(dir, "axis.png"), n, 8, false, axis.view_of())?
+    png(std.path.join(dir, "sheen.png"), n, 8, false, sheen.view_of())?
+    png(std.path.join(dir, "height.png"), n, 16, false, disp.view_of())?
+    relief(r, n, dir, heights.view_of())?
+    if !r.layered { return }
+    png(std.path.join(dir, "fiber.png"), n, 8, false, micro.view_of())?
+    // An independent, slow dye envelope. Its period spans 32 repeats of the
+    // weave. Byte 128 means unit gain; no albedo, lighting or relief here.
+    let broad = std.bytes.Bytes.with_capacity(256 * 257)
+    for y in 0..256 {
+        broad.push_byte(0)
+        for x in 0..256 {
+            let u = (x.to_f64() + 0.5) / 256.0
+            let v = (y.to_f64() + 0.5) / 256.0
+            broad.push_byte((128.5 + 255.0 * r.variation * r.field_tone * dye_field(r,u,v)).to_u8())
+        }
+    }
+    png(std.path.join(dir, "field.png"), 256, 8, false, broad.view_of())?
+}
+
+priv fn dye_field(r: Recipe, u: f64, v: f64) -> f64 {
+    let base = 0.30 * field(r.seed ^ 4337, u, v, 5) + 0.18 * field(r.seed ^ 391, u, v, 17)
+    if r.fiber_density == 0.0 { return base }
+    // Replace part of the broad dye wash with elongated lots of neighbouring
+    // ends/picks. Stay below 128 cells on the 256 sample field. No new map.
+    let warp = std.num.min(112, std.num.max(8, r.threads*2))
+    let weft = std.num.min(112, std.num.max(8, r.horizontal.count*2))
+    let vertical = filaments(r.seed ^ 8069,u,warp,v*19.0,19)
+    let horizontal = filaments(r.seed ^ 8933,v,weft,u*23.0,23)
+    let share = r.vertical.diameter/(r.vertical.diameter+r.horizontal.diameter)
+    let lots = mix(horizontal,vertical,share)
+    mix(base,0.48*lots,r.fiber_density*(0.38+0.48*r.yarn_tone))
+}
+
+priv fn ground_scale(r: Recipe) -> f64 { 0.32 * std.f64.maximum(r.diameter_mm,r.horizontal.diameter) * (1.0 - 0.70 * r.compression) }
+
+priv fn height_scale(r: Recipe) -> f64 {
+    ground_scale(r) + if r.loopiness > 0.0 { r.loop_height } else { 0.0 }
+}
+
+priv fn relief(r: Recipe, n: u64, dir: str, h: [u16]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let normal = std.bytes.Bytes.with_capacity(n * (3 * n + 1))
+    let ao = std.bytes.Bytes.with_capacity(n * (n + 1))
+    let metal = std.bytes.Bytes.with_capacity(n * (n + 1))
+    let slope = height_scale(r) * n.to_f64() / (2.0 * r.tile_mm * 65535.0)
+    let radius = std.num.max(1, n / (r.threads * 3))
+    let ry = std.num.max(1, n / (r.horizontal.count * 3))
+    for y in 0..n {
+        normal.push_byte(0)
+        ao.push_byte(0)
+        metal.push_byte(0)
+        let row = y * n
+        for x in 0..n {
+            let l = h[row + (x + n - 1) % n].to_f64()
+            let right = h[row + (x + 1) % n].to_f64()
+            let up = h[((y + n - 1) % n) * n + x].to_f64()
+            let down = h[((y + 1) % n) * n + x].to_f64()
+            // Image rows go down; tangent +Y points up.
+            let nx = (l - right) * slope
+            let ny = (down - up) * slope
+            let inv = 0.5 / std.f64.sqrt(1.0 + nx * nx + ny * ny)
+            normal.push_byte(quantize(0.5 + nx * inv))
+            normal.push_byte(quantize(0.5 + ny * inv))
+            normal.push_byte(quantize(0.5 + inv))
+            metal.push_byte(0)
+            // Four horizon samples, at approximately 1/3 pitch. Local proxy only.
+            let c = h[row + x].to_f64()
+            let a = std.f64.maximum(0.0, h[row + (x + n - radius) % n].to_f64() - c)
+            let b = std.f64.maximum(0.0, h[row + (x + radius) % n].to_f64() - c)
+            let d = std.f64.maximum(0.0, h[((y + n - ry) % n) * n + x].to_f64() - c)
+            let e = std.f64.maximum(0.0, h[((y + ry) % n) * n + x].to_f64() - c)
+            let aspect = radius.to_f64() / ry.to_f64()
+            ao.push_byte(quantize(1.0 - 0.17 * (a + b + d*aspect + e*aspect) * slope * 2.0 / radius.to_f64()))
+        }
+    }
+    png(std.path.join(dir, "normal.png"), n, 8, true, normal.view_of())?
+    png(std.path.join(dir, "ao.png"), n, 8, false, ao.view_of())?
+    png(std.path.join(dir, "metallic.png"), n, 8, false, metal.view_of())?
+}
