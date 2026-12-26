@@ -33,7 +33,8 @@ priv fn controls() -> Vec<Parameter> {
 }
 
 // Evaluate a layer in two passes. Technical assignments always win within it.
-priv fn apply_settings(mut fields: Map<str, str>, layer: Map<str, str>) fails { Invalid } {
+priv fn apply_settings(mut fields: Map<str, str>, layer: Map<str, str>) -> Map<str, str> fails { Invalid } {
+    let drivers: Map<str, str> = Map.new()
     let technical = layer.clone()
     for c in controls() {
         let .Some(raw) = technical.remove(c.name) else { continue }
@@ -44,7 +45,9 @@ priv fn apply_settings(mut fields: Map<str, str>, layer: Map<str, str>) fails { 
                 decimal(key, token(fields, key)?)? * std.f64.pow(2.0, 2.0 * x - 1.0)
             } else if key == "anisotropy" { 1.0 - x } else { x }
             fields.insert(key.clone(), "$value")
+            if !layer.contains(key) { drivers.insert(key.clone(), c.name.clone()) }
         }
     }
     overlay(mut fields, technical)?
+    drivers
 }

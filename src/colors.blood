@@ -139,7 +139,7 @@ priv fn dye_slots(fields: Map<str, str>, group: str) -> Vec<DyeSlot> fails { Inv
     slots
 }
 
-priv fn tint(mut fields: Map<str, str>, params: Vec<Parameter>) fails { Invalid } {
+priv fn tint(mut fields: Map<str, str>, params: Vec<Parameter>, mut drivers: Map<str, str>) fails { Invalid } {
     let group = fields.remove("group")
     let mode = fields.remove("color_mode")
     let target = fields.remove("color")
@@ -154,6 +154,7 @@ priv fn tint(mut fields: Map<str, str>, params: Vec<Parameter>) fails { Invalid 
         let label = "${key}_groups"
         let sequence = token(fields, key)?
         if sequence.contains(",") && token(fields, label)? == "auto" {
+            drivers.insert(label.clone(), "color")
             fields.insert(label, std.text.join(groups("auto", sequence)?, ", "))
         }
     }
@@ -162,6 +163,7 @@ priv fn tint(mut fields: Map<str, str>, params: Vec<Parameter>) fails { Invalid 
     let kind = mode ?? "mean"
     if kind != "mean" && kind != "direct" { fail problem("E_COLOR_MODE", ("color_mode", kind), "unknown color mode", ["mean", "direct"]) }
     if slots.is_empty() { fail problem("E_GROUP", ("group", selected), "no matching yarns or active ink", []) }
+    for slot in slots { drivers.insert(slot.key.clone(), "color") }
     let raw = target ?? ""
     let goal = color("color", raw)?
     let initial = recipe(fields, params)?

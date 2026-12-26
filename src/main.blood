@@ -1,6 +1,6 @@
 namespace fiber
 
-priv const HELP: str = "Fiber | opaque woven cloth\n  csfiber list presets [DIR] [--json]\n  csfiber list colors [FILE.palette] [--json]\n  csfiber describe PRESET|FILE.preset|PARAMETER [--json]\n  csfiber schema --json\n  csfiber check RECIPE [SIZE] [--profile standard|layered]\n  csfiber expand RECIPE\n  csfiber bake RECIPE NEW_DIR [SIZE] [--profile standard|layered]\nStart with preset = linen in a .fiber file. One key = value per line.\nUse [variant name] sections for collections. SIZE defaults to 1024 px.\nNEW_DIR must not exist. Exit 1 I/O, 2 invalid.\n"
+priv const HELP: str = "Fiber | opaque woven cloth\n  csfiber list presets [DIR] [--json]\n  csfiber list colors [FILE.palette] [--json]\n  csfiber describe PRESET|FILE.preset|PARAMETER [--json]\n  csfiber schema [RECIPE] --json\n  csfiber check RECIPE [SIZE] [--profile standard|layered]\n  csfiber expand RECIPE\n  csfiber bake RECIPE NEW_DIR [SIZE] [--profile standard|layered]\nStart with preset = linen in a .fiber file. One key = value per line.\nUse [variant name] sections for collections. SIZE defaults to 1024 px.\nNEW_DIR must not exist. Exit 1 I/O, 2 invalid.\n"
 
 @derive(std.Json)
 priv struct Report {

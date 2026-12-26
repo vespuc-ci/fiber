@@ -99,6 +99,21 @@ The executable is `out/csfiber` (shown as `./out/csfiber` above). Exit codes are
 - `expand` prints an editable, preset-free recipe; it does not check pixel density.
 - `check` validates the resolved material and sample density and describes the planned layers (`baked: false`) without producing images.
 
+### Inspect a recipe without writing it
+
+```sh
+./out/csfiber schema examples/linen.fiber --json
+./out/csfiber schema examples/collection.fiber --json
+```
+
+`schema --json` still describes the vocabulary. `schema RECIPE --json` resolves and validates the whole document, including referenced presets and palettes, and returns `fiber/fields/1`. It does not bake, check a requested pixel size or change files.
+
+- `targets[]` contains one `scope: "recipe"` with an empty `variant`, or one `scope: "variant"` per section, in source order. Within a document, select by **scope, variant and field `id`**, never by color, array position or source offset. `lagoon` and `twill` both request `lagoon` (`497C83`) but have different targets and value spans.
+- Join `fields[].id` to `name` in the general schema for choices, rules and help. `role` distinguishes `control`, `color` and technical `parameter`. `sheen` appears only once, as a control. `effective` is text, including for seeds. An unspecified control with no single numeric value reads `inherit`; inspect the affected parameters for their actual values. `color` is the requested sRGB target, not the resulting yarn colors.
+- `written` is the local `{value, span}` or `null` if that key was not written in the target. `origin` identifies the winning definition: `scope` (`default`, `parent`, `preset`, `recipe`, `header` or `variant`), `name` (file, built-in or variant), `key`, original `value` and `span`. A control or dye can supply another key. Spans are zero-based, half-open UTF-8 byte ranges of the value **in the original file** (`source` for a variant), or `[]` for built-ins and defaults. They are not edit instructions. With `preset = linen`, `threads` is `"48"` from preset `linen`, with no local assignment. Without a preset it comes from `default`.
+- For a zero weft override, `inherits` names the field supplying the effective value; otherwise it is empty. `bounds` describes the effective numeric range, including pitch-dependent diameters and active loop and fiber limits. `[]` means no numeric range is supplied. Whole repeats and other coupled rules still require validation. `derived` reports pitches, the resolved weave mask and minimum bake size.
+- `editable` indicates whether a local assignment can be targeted independently, not permission to change the origin. For example, a variant cannot assign `palette`, and a local dye controls its selected yarn colors. No command here writes an override.
+
 ## Export profiles and output contract
 
 `check` and `bake` take `[SIZE] [--profile standard|layered]` last. Defaults are 1024 px and `standard`. Unknown profiles fail with `E_PROFILE`.

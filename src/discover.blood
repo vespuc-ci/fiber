@@ -18,6 +18,12 @@ priv fn explain(p: Parameter) -> str {
 priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std.sys.Stdio } fails { Invalid, std.sys.IoError } {
     let json = args[args.len() - 1] == "--json"
     let end = if json { args.len() - 1 } else { args.len() }
+    if args[0] == "schema" && end == 2 && json && !args[1].starts_with("--") {
+        let doc = document(args[1], source_text(args[1])?, params)?
+        let report = field_report(args[1], doc, params)?
+        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+        return
+    }
     if args[0] == "schema" && end == 1 && json {
         let schema = Schema { version: VERSION, parameters: params.clone(), presets: fabrics(), controls: controls(), colors: named_colors(), color_settings: color_parameters(), inspection: inspection_spec(params) }
         std.sys.Stdio.write_out("${std.json.encode(schema)}\n")?
@@ -63,7 +69,8 @@ priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std
     if !fabrics().contains(name) && !name.ends_with(".preset") {
         fail problem("E_DESCRIBE", ("name", name.clone()), "expected a built-in, .preset file, control or parameter", ["linen", "threads"])
     }
-    let fields = preset("", name, params)?
+    let trace = Trace {}
+    let fields = preset("", name, params, mut trace)?
     let example = "preset = $name"
     if json {
         let desc = Description { version: VERSION, name: name.clone(), effective: fields, example }
