@@ -21,6 +21,7 @@ priv fn usage(args: Vec<str>) -> Invalid {
 priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Invalid, std.sys.IoError } {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" || (args.len() == 2 && args[1] == "--help") {
         std.sys.Stdio.write_out(HELP)?
+        std.sys.Stdio.write_out("  csfiber surface check RECIPE [SIZE]\n  csfiber surface bake RECIPE NEW_DIR [SIZE]\n  csfiber surface quality BAKE_DIR\n  csfiber surface edit RECIPE --revision REV --scope recipe --field ID --value VALUE\nUse family = walnut | painted_metal | mineral. Optional seed = 42, mask_locked = true.\nEdit varnish | paint | polish respectively (0..1, default 0.5). Check returns revision and material_layers. SIZE 128..2048, default 512.\n")?
         std.sys.Stdio.write_out("  csfiber edit RECIPE --revision REV --scope recipe|variant [--variant NAME] --field ID --value VALUE\n")?
         let spec = inspection_spec(parameters())
         for command in spec.commands { std.sys.Stdio.write_out("  csfiber $command\n")? }
@@ -29,6 +30,11 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
     }
     if args[0] == "--version" && args.len() == 1 {
         std.sys.Stdio.write_out("$VERSION\n")?
+        return
+    }
+    if args[0] == "surface" {
+        let result = surface_command(args.slice(1, args.len()))?
+        std.sys.Stdio.write_out("$result\n")?
         return
     }
     let params = parameters()
