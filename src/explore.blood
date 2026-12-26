@@ -28,7 +28,7 @@ priv fn inspection_options(args: Vec<str>, params: Vec<Parameter>) -> Options fa
     let i: u64 = 3
     if i < args.len() && !args[i].starts_with("--") { opts.size = integer("SIZE", args[i])?; i += 1 }
     if opts.size < spec.preview_bounds[0] || opts.size > spec.preview_bounds[1] {
-        fail problem("E_SIZE", ("SIZE", "${opts.size}"), "CPU preview requires 128..512 pixels", ["384"])
+        fail size_error(opts.size, spec.preview_bounds[0], spec.preview_bounds[1], "proof", "", "CPU preview requires 128..512 pixels", ["384"])
     }
     while i < args.len() {
         if args[0] != "explore" || i + 1 >= args.len() { fail usage(args) }

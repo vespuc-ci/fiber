@@ -88,15 +88,20 @@ priv fn edit(args: Vec<str>, params: Vec<Parameter>) -> Candidate needs { std.sy
         fail problem("E_REVISION", ("revision", request.revision), "source or dependency changed; refresh schema RECIPE --json", [])
     }
     let entry = doc.entries[edit_target(doc, request)?]
-    for field in target_fields(entry, recipe(entry.fields, params)?, params)? {
-        if field.id != request.field { continue }
-        if !field.editable { fail problem("E_READ_ONLY", ("field", request.field), "not independently editable in this target", []) }
-        let candidate = patch_source(source, entry.trace.local, request)?
-        if candidate.len() > 65536 { fail problem("E_INPUT", ("bytes", "${candidate.len()}"), "edited source exceeds 65536 bytes", []) }
-        let result = resolve_document(path, candidate, params, mut refs)?
-        let selected = result.entries[edit_target(result, request)?]
-        return Candidate { version: VERSION, previous_revision: current, revision: revision(candidate, refs)?,
-            scope: request.scope, variant: request.variant, field: request.field, source: candidate, recipe: selected.full.clone() }
+    let .Some(definition) = field_definition(request.field, params) else {
+        let error = problem("E_UNKNOWN", ("field", request.field), "expected a field id from schema RECIPE --json", [])
+        fail scoped_error(move error.diagnostic, request.scope, request.variant, params)
     }
-    fail problem("E_UNKNOWN", ("field", request.field), "expected a field id from schema RECIPE --json", [])
+    let (p, role) = definition
+    let field = describe_field(p, role, entry, recipe(entry.fields, params)?)?
+    if !field.editable {
+        let error = problem("E_READ_ONLY", ("field", request.field), "not independently editable in this target", [])
+        fail scoped_error(move error.diagnostic, request.scope, request.variant, params)
+    }
+    let candidate = patch_source(source, entry.trace.local, request)?
+    if candidate.len() > 65536 { fail problem("E_INPUT", ("bytes", "${candidate.len()}"), "edited source exceeds 65536 bytes", []) }
+    let result = resolve_document(path, candidate, params, mut refs)?
+    let selected = result.entries[edit_target(result, request)?]
+    Candidate { version: VERSION, previous_revision: current, revision: revision(candidate, refs)?,
+        scope: request.scope, variant: request.variant, field: request.field, source: candidate, recipe: selected.full.clone() }
 }

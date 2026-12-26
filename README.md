@@ -114,6 +114,24 @@ The executable is `out/csfiber` (shown as `./out/csfiber` above). Exit codes are
 - For a zero weft override, `inherits` names the field supplying the effective value; otherwise it is empty. `bounds` describes the effective numeric range, including pitch-dependent diameters and active loop and fiber limits. `[]` means no numeric range is supplied. Whole repeats and other coupled rules still require validation. `derived` reports pitches, the resolved weave mask and minimum bake size.
 - `editable` indicates whether a local assignment can be targeted independently, not permission to change the origin. For example, a variant cannot assign `palette`, and a local dye controls its selected yarn colors.
 
+### Inspect one field or isolate one job
+
+```sh
+./out/csfiber schema examples/linen.fiber --field threads --json
+./out/csfiber schema examples/collection.fiber --field color --variant twill --json
+job=$(mktemp -d out/member.XXXXXX) &&
+./out/csfiber expand examples/collection.fiber --variant twill > "$job/recipe.fiber" &&
+./out/csfiber preview "$job/recipe.fiber" "$job/detail" 128
+```
+
+`schema RECIPE --field ID [--variant NAME] --json` returns one target and one field in `fiber/fields/1`, including the field rule, choices when applicable, effective bounds, origin and `derived.minimum_pixels`. Use `--variant` only for collections, where it is required. The revision still covers the entire source and its dependencies. Use `describe ID --json` for general help.
+
+For a known member ID, `expand RECIPE --variant NAME` prints a standalone recipe, not a collection. Both scoped operations check all section names and the shared header, then resolve only the requested member. A bad assignment in `lagoon` does not block `twill`, even when both use the same color. Duplicate IDs and invalid shared settings still fail. Unfiltered `schema RECIPE --json`, `expand`, `check`, `bake` and `edit` retain whole-document validation.
+
+Keep the original revision and member ID with each job. Run `check`, `preview` or `bake` on the standalone recipe only after expansion succeeds. Correct the failing member in a fresh source copy and repeat just its expansion and job if the shared inputs and other members are unchanged. The caller manages the queue and retries.
+
+On exit 2, read `code`, `field`, `value`, `rule` and `alternatives` from stderr. Layer errors include `scope` (`recipe`, `header` or `variant`), `variant` for a named member, and numeric `bounds` when available. Bounds do not replace coupled validation. `E_SIZE` includes numeric `minimum_pixels` and `maximum_pixels`: `check examples/linen.fiber 128` reports 192 and 4096. CPU proofs have separate limits (`scope: "proof"`, 128–512). A successful 512 px Standard linen bake and `quality` can report `W_FINE_DETAIL`; this is a warning, not a failed job.
+
 ### Edit one field without overwriting the original
 
 `edit` validates the whole candidate and prints `fiber/edit/1` JSON without writing files. This example uses `jq` to recolor only `lagoon`, leaving `twill` and the shared palette unchanged. For a single recipe, use `--scope recipe` without `--variant`.

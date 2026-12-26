@@ -50,7 +50,9 @@ priv fn resolve_layer(mut fields: Map<str, str>, mut trace: Trace, layer: Parsed
 @derive(std.Json)
 priv struct Field {
     id: str, role: str, kind: str, unit: str, bounds: Vec<f64>, editable: bool,
-    effective: str, written: Option<Literal>, origin: Origin, inherits: str
+    effective: str, written: Option<Literal>, origin: Origin, inherits: str,
+    @std.Json(omit_empty) rule: str = "",
+    @std.Json(omit_empty) choices: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -108,9 +110,36 @@ priv fn field_report(path: str, doc: Document, params: Vec<Parameter>, revision:
     for e in doc.entries {
         let r = recipe(e.fields, params)?
         let fields = target_fields(e, r, params)?
-        let derived = Derived { warp_pitch_mm: r.tile_mm / r.threads.to_f64(), weft_pitch_mm: r.tile_mm / r.horizontal.count.to_f64(),
-            minimum_pixels: minimum_size(r), weave: std.text.join(r.rows, "/") }
+        let derived = derived_fields(r)
         targets.push(Target { scope: scope.clone(), variant: e.name.clone(), fields, derived })
     }
     FieldReport { version: VERSION, source: path.clone(), revision: revision.clone(), targets }
+}
+
+priv fn derived_fields(r: Recipe) -> Derived {
+    Derived { warp_pitch_mm: r.tile_mm / r.threads.to_f64(), weft_pitch_mm: r.tile_mm / r.horizontal.count.to_f64(),
+        minimum_pixels: minimum_size(r), weave: std.text.join(r.rows, "/") }
+}
+
+priv fn scoped_field_report(path: str, doc: Document, params: Vec<Parameter>, rev: str, id: str) -> FieldReport fails { Invalid } {
+    let entry = doc.entries[0]
+    let scope = if doc.collection { "variant" } else { "recipe" }
+    let r = recipe(entry.fields, params)?
+    if field_definition(id, params) is .Some(definition) {
+        let (p, role) = definition
+        let field = describe_field(p, role, entry, r)?
+        field.rule = p.rule.clone()
+        field.choices = p.choices.clone()
+        let target = Target { scope, variant: entry.name.clone(), fields: [field], derived: derived_fields(r) }
+        return FieldReport { version: VERSION, source: path.clone(), revision: rev.clone(), targets: [target] }
+    }
+    let error = problem("E_UNKNOWN", ("field", id.clone()), "expected a field id from schema RECIPE --json", [])
+    fail scoped_error(move error.diagnostic, scope, entry.name, params)
+}
+
+priv fn field_definition(id: str, params: Vec<Parameter>) -> Option<(Parameter, str)> {
+    for p in controls() { if p.name == id { return .Some((p.clone(), "control")) } }
+    for p in color_parameters() { if p.name == id { return .Some((p.clone(), "color")) } }
+    for p in params { if p.name == id { return .Some((p.clone(), "parameter")) } }
+    .None
 }

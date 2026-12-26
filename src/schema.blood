@@ -1,6 +1,6 @@
 namespace fiber
 
-priv const VERSION: str = "0.3.0-m6d-fa2.dev"
+priv const VERSION: str = "0.3.0-m6d-fa3.dev"
 
 // Store literal defaults so the seed and decimal tokens never need a JSON round trip.
 @derive(std.Json)

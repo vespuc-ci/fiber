@@ -19,10 +19,20 @@ priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std
     let json = args[args.len() - 1] == "--json"
     let end = if json { args.len() - 1 } else { args.len() }
     let refs: Map<str, str> = Map.new()
-    if args[0] == "schema" && end == 2 && json && !args[1].starts_with("--") {
-        let source = source_text(args[1])?
-        let doc = resolve_document(args[1], source, params, mut refs)?
-        let report = field_report(args[1], doc, params, revision(source, refs)?)?
+    if args[0] == "schema" && json && end >= 2 && !args[1].starts_with("--") {
+        if end != 2 && end != 4 && end != 6 { fail usage(args) }
+        if end >= 4 && (args[2] != "--field" || args[3].is_empty() || args[3].starts_with("--")) { fail usage(args) }
+        if end == 6 && (args[4] != "--variant" || !slug(args[5])) { fail usage(args) }
+        let path = args[1]
+        let source = source_text(path)?
+        let report = if end == 2 {
+            let doc = resolve_document(path, source, params, mut refs)?
+            field_report(path, doc, params, revision(source, refs)?)?
+        } else {
+            let variant = if end == 6 { args[5] } else { "" }
+            let doc = selected_document(path, source, params, mut refs, variant)?
+            scoped_field_report(path, doc, params, revision(source, refs)?, args[3])?
+        }
         std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
         return
     }

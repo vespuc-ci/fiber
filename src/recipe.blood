@@ -19,14 +19,31 @@ priv struct Recipe {
 }
 
 @derive(std.Json)
-priv struct Invalid {
-    code: str, field: str, value: str, rule: str, alternatives: Vec<str> = [], message: str = ""
+priv struct Diagnostic {
+    code: str, field: str, value: str, rule: str, alternatives: Vec<str> = [], message: str = "",
+    @std.Json(omit_empty) scope: str = "",
+    @std.Json(omit_empty) variant: str = "",
+    @std.Json(omit_empty) bounds: Vec<f64> = [],
+    @std.Json(omit_empty) minimum_pixels: Option<u64> = .None,
+    @std.Json(omit_empty) maximum_pixels: Option<u64> = .None
 }
+
+// Keep impossible intervals out of unscoped JSON without losing them before scoping.
+priv struct Invalid { diagnostic: Diagnostic, reversed_bounds: Vec<f64> = [] }
 
 priv fn problem(code: str, input: (str, str), rule: str, options: Vec<str>) -> Invalid {
     let (key, value) = input
-    Invalid { code: code.clone(), field: key.clone(), value: value.clone(), rule: rule.clone(),
-        message: "$key = $value: $rule", alternatives: options.clone() }
+    Invalid { diagnostic: Diagnostic { code: code.clone(), field: key.clone(), value: value.clone(), rule: rule.clone(),
+        message: "$key = $value: $rule", alternatives: options.clone() } }
+}
+
+priv fn size_error(n: u64, low: u64, high: u64, scope: str, variant: str, rule: str, alternatives: Vec<str>) -> Invalid {
+    let error = problem("E_SIZE", ("SIZE", "$n"), rule, alternatives)
+    error.diagnostic.scope = scope.clone()
+    error.diagnostic.variant = variant.clone()
+    error.diagnostic.minimum_pixels = .Some(low)
+    error.diagnostic.maximum_pixels = .Some(high)
+    error
 }
 
 priv fn integer(key: str, v: str) -> u64 fails { Invalid } {
@@ -123,6 +140,26 @@ priv fn loop_span_bounds(tile: f64, n: u64, picks: u64) -> (f64, f64) {
     (std.f64.maximum(0.5*pitch, LOOP_MIN_PX*tile/4096.0), std.f64.minimum(4.0*pitch, 0.25*tile))
 }
 
+priv fn diameter_bounds(tile: f64, count: u64, other: u64) -> (f64, f64) {
+    let smaller_count = std.num.min(count,other).to_f64()
+    let larger_count = std.num.max(count,other).to_f64()
+    let low = MIN_FILL*tile/smaller_count
+    let high = MAX_FILL*tile/larger_count
+    while low*smaller_count/tile < MIN_FILL {
+        low = std.f64.from_bits(std.f64.to_bits(low) + 1)
+    }
+    while high*larger_count/tile > MAX_FILL {
+        high = std.f64.from_bits(std.f64.to_bits(high) - 1)
+    }
+    (low, high)
+}
+
+priv fn bounded(move error: Invalid, low: f64, high: f64) -> Invalid {
+    if low <= high { error.diagnostic.bounds = [low, high] }
+    else { error.reversed_bounds = [low, high] }
+    error
+}
+
 // Continuous limits for effective values; zero inheritance tokens aren't slider endpoints.
 priv fn field_bounds(p: Parameter, r: Recipe) -> Vec<f64> {
     match p.name {
@@ -130,16 +167,7 @@ priv fn field_bounds(p: Parameter, r: Recipe) -> Vec<f64> {
         "diameter_mm" | "weft_diameter_mm" => {
             let count = if p.name == "diameter_mm" { r.threads } else { r.horizontal.count }
             let other = if r.inherits_weft_diameter { r.horizontal.count } else { count }
-            let smaller_count = std.num.min(count,other).to_f64()
-            let larger_count = std.num.max(count,other).to_f64()
-            let low = MIN_FILL*r.tile_mm/smaller_count
-            let high = MAX_FILL*r.tile_mm/larger_count
-            while low*smaller_count/r.tile_mm < MIN_FILL {
-                low = std.f64.from_bits(std.f64.to_bits(low) + 1)
-            }
-            while high*larger_count/r.tile_mm > MAX_FILL {
-                high = std.f64.from_bits(std.f64.to_bits(high) - 1)
-            }
+            let (low, high) = diameter_bounds(r.tile_mm, count, other)
             // A rounded intersection may be narrower than one ULP. Keep the validated diameter.
             let current = if p.name == "diameter_mm" { r.diameter_mm } else { r.horizontal.diameter }
             [std.f64.minimum(low, current), std.f64.maximum(high, current)]
@@ -188,10 +216,12 @@ priv fn recipe(fields: Map<str, str>, params: Vec<Parameter>) -> Recipe fails { 
         let d = if warp { diameter } else { wd }
         let fill = d * count.to_f64() / tile
         if fill < MIN_FILL || fill > MAX_FILL {
+            let other = if warp && inherits_weft_diameter { picks } else { count }
+            let (low, high) = diameter_bounds(tile, count, other)
             if !warp && inherits_weft_diameter {
-                fail problem("E_RANGE", (key,"0"), "inherited diameter_mm ($d mm) does not fit weft pitch; set weft_diameter_mm to 70–110% of $tile mm / $count", ["${tile/count.to_f64()}"])
+                fail bounded(problem("E_RANGE", (key,"0"), "inherited diameter_mm ($d mm) does not fit weft pitch; set weft_diameter_mm to 70–110% of $tile mm / $count", ["${tile/count.to_f64()}"]), low, high)
             }
-            fail problem("E_RANGE", (key, "$d"), "expected 70–110% of pitch ($tile mm / $count)", ["${tile / count.to_f64()}"])
+            fail bounded(problem("E_RANGE", (key, "$d"), "expected 70–110% of pitch ($tile mm / $count)", ["${tile / count.to_f64()}"]), low, high)
         }
     }
     let loops = token(numbers,"loopiness")?
@@ -200,15 +230,15 @@ priv fn recipe(fields: Map<str, str>, params: Vec<Parameter>) -> Recipe fails { 
     if loops > 0.0 {
         let (low, high) = loop_span_bounds(tile, n, picks)
         if span < low || span > high {
-            fail problem("E_RANGE", ("loop_size_mm", "$span"), "active loops require $low..$high mm for these pitches and a bake up to 4096 px", ["$low", "$high"])
+            fail bounded(problem("E_RANGE", ("loop_size_mm", "$span"), "active loops require $low..$high mm for these pitches and a bake up to 4096 px", ["$low", "$high"]), std.f64.maximum(low, rise), high)
         }
-        if rise > span { fail problem("E_RANGE", ("loop_height_mm", "$rise"), "lift must not exceed loop_size_mm ($span mm)", ["${span*0.25}"]) }
+        if rise > span { fail bounded(problem("E_RANGE", ("loop_height_mm", "$rise"), "lift must not exceed loop_size_mm ($span mm)", ["${span*0.25}"]), 0.0, span) }
     }
     let fibers = token(numbers,"fiber_density")?
     let length = token(numbers,"fiber_length_mm")?
     let width = token(numbers,"fiber_width_mm")?
     if fibers > 0.0 && length < MIN_FIBER_ASPECT*width {
-        fail problem("E_RANGE", ("fiber_length_mm", "$length"), "active fiber runs need at least twice fiber_width_mm ($width mm)", ["${MIN_FIBER_ASPECT*width}"])
+        fail bounded(problem("E_RANGE", ("fiber_length_mm", "$length"), "active fiber runs need at least twice fiber_width_mm ($width mm)", ["${MIN_FIBER_ASPECT*width}"]), MIN_FIBER_ASPECT*width, std.f64.MAX)
     }
     Recipe {
         inherits_weft_diameter,
