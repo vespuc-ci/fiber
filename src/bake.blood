@@ -121,6 +121,22 @@ priv fn height_scale(r: Recipe) -> f64 {
     ground_scale(r) + if r.loopiness > 0.0 { r.loop_height } else { 0.0 }
 }
 
+// Differentiate the exact stored 16-bit samples, wrapping both axes.
+priv fn write_normal(mut normal: std.bytes.Bytes, h: [u16], n: u64, x: u64, y: u64, slope: f64) {
+    let row = y * n
+    let l = h[row + (x + n - 1) % n].to_f64()
+    let right = h[row + (x + 1) % n].to_f64()
+    let up = h[((y + n - 1) % n) * n + x].to_f64()
+    let down = h[((y + 1) % n) * n + x].to_f64()
+    // Image rows go down; tangent +Y points up.
+    let nx = (l - right) * slope
+    let ny = (down - up) * slope
+    let inv = 0.5 / std.f64.sqrt(1.0 + nx * nx + ny * ny)
+    normal.push_byte(quantize(0.5 + nx * inv))
+    normal.push_byte(quantize(0.5 + ny * inv))
+    normal.push_byte(quantize(0.5 + inv))
+}
+
 priv fn relief(r: Recipe, n: u64, dir: str, h: [u16]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let normal = std.bytes.Bytes.with_capacity(n * (3 * n + 1))
     let ao = std.bytes.Bytes.with_capacity(n * (n + 1))
@@ -134,17 +150,7 @@ priv fn relief(r: Recipe, n: u64, dir: str, h: [u16]) needs { std.sys.Fs } fails
         metal.push_byte(0)
         let row = y * n
         for x in 0..n {
-            let l = h[row + (x + n - 1) % n].to_f64()
-            let right = h[row + (x + 1) % n].to_f64()
-            let up = h[((y + n - 1) % n) * n + x].to_f64()
-            let down = h[((y + 1) % n) * n + x].to_f64()
-            // Image rows go down; tangent +Y points up.
-            let nx = (l - right) * slope
-            let ny = (down - up) * slope
-            let inv = 0.5 / std.f64.sqrt(1.0 + nx * nx + ny * ny)
-            normal.push_byte(quantize(0.5 + nx * inv))
-            normal.push_byte(quantize(0.5 + ny * inv))
-            normal.push_byte(quantize(0.5 + inv))
+            write_normal(mut normal,h,n,x,y,slope)
             metal.push_byte(0)
             // Four horizon samples, at approximately 1/3 pitch. Local proxy only.
             let c = h[row + x].to_f64()

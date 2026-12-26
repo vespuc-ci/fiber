@@ -17,12 +17,17 @@ priv struct Literal { value: str, span: Vec<u64> }
 priv struct Parsed { values: Map<str, str>, literals: Map<str, Literal> }
 
 priv fn parse(source: str, reference: str, params: Vec<Parameter>, offset: u64) -> Parsed fails { Invalid } {
-    let literals: Map<str, Literal> = Map.new()
-    let fields: Map<str, str> = Map.new()
     let keys: Vec<str> = [reference.clone()]
     for p in params { keys.push(p.name.clone()) }
     for c in controls() { if !keys.contains(c.name) { keys.push(c.name.clone()) } }
     for c in color_parameters() { keys.push(c.name.clone()) }
+    assignments(source, keys, offset, "weave = plain")?
+}
+
+// A surface selects its allowed keys after reading family, in any line order.
+priv fn assignments(source: str, keys: Vec<str>, offset: u64, example: str) -> Parsed fails { Invalid } {
+    let literals: Map<str, Literal> = Map.new()
+    let fields: Map<str, str> = Map.new()
     let number: u64 = 0
     let next = offset
     for raw in source.split("\n") {
@@ -33,17 +38,17 @@ priv fn parse(source: str, reference: str, params: Vec<Parameter>, offset: u64) 
         if line.is_empty() || line.starts_with("#") { continue }
         let parts = line.split("=")
         if parts.len() != 2 || parts[0].trim().is_empty() || parts[1].trim().is_empty() {
-            fail problem("E_SYNTAX", ("line $number", line), "expected key = value", ["weave = plain"])
+            fail problem("E_SYNTAX", ("line $number", line), "expected key = value", [example.clone()])
         }
         let key = parts[0].trim()
         let v = parts[1].trim()
-        if !keys.contains(key) { fail problem("E_UNKNOWN", (key, v), "line $number: unknown field", keys) }
+        if !keys.is_empty() && !keys.contains(key) { fail problem("E_UNKNOWN", (key, v), "line $number: unknown field", keys) }
         if fields.contains(key) { fail problem("E_DUPLICATE", (key, v), "line $number: use each field only once", []) }
         let end = start + (raw.find(line) ?? 0) + line.len()
         literals.insert(key.clone(), Literal { value: v.clone(), span: [end - v.len(), end] })
         fields.insert(key, v)
     }
-    if fields.len() == 0 { fail problem("E_EMPTY", ("document", ""), "expected at least one assignment", ["weave = plain"]) }
+    if fields.len() == 0 { fail problem("E_EMPTY", ("document", ""), "expected at least one assignment", [example.clone()]) }
     Parsed { values: fields, literals }
 }
 

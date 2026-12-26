@@ -1,0 +1,87 @@
+namespace fiber
+
+// A drag may catch at several points. The thinner tracks follow the same
+// curved path, but start and release at different positions along it.
+priv fn metal_drag(key: u64, dx: f64, dy: f64) -> f64 {
+    let span = 0.5 + 0.5*jitter(key,3)
+    let half = 1.5 + 12.5*span*span
+    if dx*dx + dy*dy > half*half + 16.0 { return 0.0 }
+    let (s,c) = std.f64.sin_cos(3.141592653589793*jitter(key,4))
+    let along = dx*c + dy*s
+    let t = along/half
+    if std.f64.abs(t) >= 1.0 { return 0.0 }
+    let cross = dy*c - dx*s - 0.045*along*t*jitter(key,5)
+    if std.f64.abs(cross) > 3.0 { return 0.0 }
+    let width = 0.22 + 0.16*jitter(key,6) + 0.07*span
+    let count = (2.12 + 1.12*jitter(key,7)).to_u64()
+    let run = along + half
+    let load = 1.08 + 0.33*jitter(key,8) + 0.29*noise(key ^ 307,run*0.68,32)
+    let wear = 0.0
+    for i in 0..count {
+        let d = cross
+        let radius = width
+        let a = t
+        if i > 0 {
+            let side = if i == 1 { 1.0 } else { -1.0 }
+            d += side*(1.28 + 0.78*jitter(key,10+i)) + 0.18*t*jitter(key,20+i)
+            radius *= 0.52 + 0.2*jitter(key,30+i)
+            a = (t + 0.24*jitter(key,40+i))/(0.57 + 0.18*jitter(key,50+i))
+        }
+        if std.f64.abs(a) >= 1.0 || std.f64.abs(d) > 2.0*radius + 0.22 { continue }
+        // Pressure varies along the stroke; small local chips interrupt its
+        // edges. A grazing stroke can scuff the coat without reaching steel.
+        let taper = std.f64.minimum(1.0,std.f64.minimum((a+1.0)*2.1,(1.0-a)*6.0))
+        let nick = noise(key ^ (611+i),run*4.6,160)
+        let path = d + 0.036*noise(key ^ (903+i),run*2.7,96)
+        let pressure = (load + 0.14*nick)*taper
+        let distance = path/radius
+        let cut = pressure - 0.58*distance*distance
+        wear = std.f64.maximum(wear,cut)
+    }
+    wear
+}
+
+// Search the neighbouring cells in mm, wrapping only the identity of each
+// drag. Its entire footprint fits inside a cell radius (at least 16 mm).
+priv fn metal_wear(r: FinishRecipe, u: f64, v: f64) -> f64 {
+    if r.scratch_density == 0.0 { return 0.0 }
+    let n = (r.tile_mm/16.0).to_u64()
+    let pitch = r.tile_mm/n.to_f64()
+    let x = u*n.to_f64()
+    let y = v*n.to_f64()
+    let wear = 0.0
+    for j in 0..3 {
+        let row = (y.to_u64()+n+j-1)%n
+        for i in 0..3 {
+            let col = (x.to_u64()+n+i-1)%n
+            for k in 0..2 {
+                let key = r.seed ^ ((row*512 + col*2 + k)*7919)
+                if jitter(key,0) >= 2.0*r.scratch_density - 1.0 { continue }
+                let dx = (frac(x)+0.5-i.to_f64()-0.5*jitter(key,1))*pitch
+                let dy = (frac(y)+0.5-j.to_f64()-0.5*jitter(key,2))*pitch
+                wear = std.f64.maximum(wear,metal_drag(key,dx,dy))
+            }
+        }
+    }
+    wear
+}
+
+priv fn metal_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let peel = field(r.seed ^ 7321,frac(u),frac(v),(r.tile_mm*1.6+0.5).to_u64())
+    let grain = field(r.seed ^ 9413,frac(u),frac(v),(r.tile_mm*5.2+0.5).to_u64())
+    let wear = metal_wear(r,u,v)*(1.0 + 0.16*grain)
+    let scuff = std.f64.minimum(1.0,wear/0.64)
+    // A 1% gap survives 2x2 averaging and 8-bit rounding. A texel encoded
+    // as 255 must have no residual paint in any of the four samples.
+    let coverage = smooth(std.f64.clamp((wear-0.51)/0.26,0.0,1.0))
+    let steel = if coverage > 0.99 { 1.0 } else if coverage < 0.01 { 0.0 } else { coverage }
+    let tone = 1.0 + 0.038*peel + 0.021*grain + 0.14*scuff
+    let peak = std.f64.maximum(r.base.r,std.f64.maximum(r.base.g,r.base.b))
+    let paint = (1.0 - steel)*tone/std.f64.maximum(1.0,tone*peak)
+    let bare = steel*(1.0 + 0.08*grain - 0.07*(wear-0.8))
+    let dye = Color { r: r.base.r*paint + 0.56*bare, g: r.base.g*paint + 0.57*bare, b: r.base.b*paint + 0.58*bare }
+    let finish = 0.73 - 0.55*r.amount + 0.034*peel + 0.026*grain + 0.09*scuff
+    let roughness = (1.0-steel)*finish + steel*(0.34 + 0.055*grain)
+    let height = 0.12 + 0.006*peel + 0.003*grain - 0.072*scuff - 0.012*wear
+    SurfacePoint { mask: steel, dye, roughness, metallic: steel, height_mm: height }
+}

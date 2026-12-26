@@ -1,0 +1,60 @@
+namespace fiber
+
+// Round the number of cells, not the sample position. Each field covers the
+// full tile once; the transverse cut can drift through either edge.
+priv fn wood_cells(tile: f64, pitch: f64) -> u64 {
+    std.num.max(2, (tile / pitch + 0.5).to_u64())
+}
+
+priv fn wood_field(key: u64, tile: f64, u: f64, v: f64, width: f64, run: f64) -> f64 {
+    let across = wood_cells(tile, width)
+    let along = wood_cells(tile, run)
+    filaments(key, u + 0.37 / across.to_f64(), across, frac(v) * along.to_f64() + 0.61, along)
+}
+
+priv fn wood_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let tile = r.tile_mm
+    let key = r.seed
+    // Stagger the bends across the cut. Fibres follow this path but their
+    // width stays independent of the spacing between growth rings.
+    let columns = wood_cells(tile, 22.0)
+    let y = v + 12.0*noise(key ^ 29, u*columns.to_f64(), columns) / tile
+    let sweep = wood_field(key ^ 53, tile, u, y, 24.0, 48.0)
+    let bend = wood_field(key ^ 89, tile, u, v, 11.0, 33.0)
+    let drift = wood_field(key ^ 131, tile, u, y, 4.5, 14.0)
+    let x = u + r.grain_flow * (5.5*sweep + 1.7*bend + 0.40*drift) / tile
+
+    // Earlywood tapers off gradually on the latewood side. Width and
+    // pigment change from season to season and along each band.
+    let rings = wood_cells(tile, r.grain_mm)
+    let growth = wood_field(key ^ 173, tile, x, v, 2.2*r.grain_mm, 56.0)
+    let phase = frac(x) * rings.to_f64() + 0.72*growth + 0.75
+    let season = jitter(key ^ 223, phase.to_u64() % rings)
+    let distance = frac(phase) - 0.5
+    let pigment = wood_field(key ^ 281, tile, x, y, 2.6, 32.0)
+    let width = if distance < 0.0 { 0.075 } else { 0.32 + 0.10*season + 0.075*pigment }
+    let early = smooth(std.f64.maximum(0.0, 1.0 - std.f64.abs(distance) / width))
+    let band = early * (0.58 + 0.26*season + 0.16*pigment)
+
+    let heart = wood_field(key ^ 349, tile, x, v, 11.0, 63.0)
+    let ribbon = wood_field(key ^ 433, tile, x, v, 0.92, 24.0)
+    let strand = x + (0.09*ribbon + 0.04*pigment) / tile
+    let bundle = wood_field(key ^ 503, tile, strand, v, 0.32, 13.0)
+    let fibre = wood_field(key ^ 601, tile, strand, v, 0.115, 3.8)
+    let fuzz = wood_field(key ^ 683, tile, strand, v, 0.062, 0.37)
+
+    // Open longitudinal vessels are more numerous in earlywood. Stagger
+    // the ends of neighbouring pores so they don't line up across a ring.
+    let vessel = wood_field(key ^ 773, tile, strand, v + 1.1*ribbon/tile, 0.135, 1.7)
+    let pore = smooth(std.f64.clamp((vessel + 0.23*early - 0.50) * 2.35, 0.0, 1.0))
+    let threads = 0.22*bundle + 0.18*fibre + 0.14*fuzz
+    let tone = 0.41*heart + 0.27*pigment + 0.23*ribbon
+    let light = (1.05 + tone) * (1.0 + threads) * (1.0 - 0.52*band) * (1.0 - 0.60*pore)
+    let warmth = 0.19*heart - 0.14*pigment + 0.07*bundle
+    let dye = Color { r: r.base.r * light, g: r.base.g * light * (1.21 - 0.5*warmth),
+        b: r.base.b * light * (1.49 - warmth) }
+    let mask = std.f64.clamp(0.34 + 0.45*band - 0.36*tone - 0.52*threads + 0.52*pore, 0.0, 1.0)
+    let roughness = mix(0.61 + 0.18*mask, 0.16 + 0.09*mask, r.amount) + 0.12*pore
+    let relief = 0.18 + 0.032*threads - 0.013*band - 0.066*pore
+    SurfacePoint { mask, dye, roughness, metallic: 0.0, height_mm: relief }
+}
