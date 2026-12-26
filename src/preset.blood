@@ -11,15 +11,23 @@ priv fn source_text(file: str) -> str needs { std.sys.Fs } fails { Invalid, std.
     }
 }
 
-// The reference key is removed before merging any settings.
-priv fn parse(source: str, reference: str, params: Vec<Parameter>) -> Map<str, str> fails { Invalid } {
+// Keep the original value token before palette substitution and control expansion.
+@derive(std.Json)
+priv struct Literal { value: str, span: Vec<u64> }
+priv struct Parsed { values: Map<str, str>, literals: Map<str, Literal> }
+
+priv fn parse(source: str, reference: str, params: Vec<Parameter>, offset: u64) -> Parsed fails { Invalid } {
+    let literals: Map<str, Literal> = Map.new()
     let fields: Map<str, str> = Map.new()
     let keys: Vec<str> = [reference.clone()]
     for p in params { keys.push(p.name.clone()) }
     for c in controls() { if !keys.contains(c.name) { keys.push(c.name.clone()) } }
     for c in color_parameters() { keys.push(c.name.clone()) }
     let number: u64 = 0
-    for raw in source.lines() {
+    let next = offset
+    for raw in source.split("\n") {
+        let start = next
+        next += raw.len() + 1
         number += 1
         let line = raw.trim()
         if line.is_empty() || line.starts_with("#") { continue }
@@ -31,46 +39,65 @@ priv fn parse(source: str, reference: str, params: Vec<Parameter>) -> Map<str, s
         let v = parts[1].trim()
         if !keys.contains(key) { fail problem("E_UNKNOWN", (key, v), "line $number: unknown field", keys) }
         if fields.contains(key) { fail problem("E_DUPLICATE", (key, v), "line $number: use each field only once", []) }
+        let end = start + (raw.find(line) ?? 0) + line.len()
+        literals.insert(key.clone(), Literal { value: v.clone(), span: [end - v.len(), end] })
         fields.insert(key, v)
     }
     if fields.len() == 0 { fail problem("E_EMPTY", ("document", ""), "expected at least one assignment", ["weave = plain"]) }
-    fields
+    Parsed { values: fields, literals }
 }
 
 priv fn overlay(mut target: Map<str, str>, overrides: Map<str, str>) fails { Invalid } {
     for key in overrides.keys_view() { target.insert(key.clone(), token(overrides, key)?) }
 }
 
-priv fn preset_file(owner: str, name: str, params: Vec<Parameter>) -> Map<str, str> needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+// Reuse exactly the same preset and palette bytes when validating an edit.
+priv fn reference_text(path: str, mut refs: Map<str, str>) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    if refs.lookup(path) is .Some(text) { return text }
+    let text = source_text(path)?
+    refs.insert(path.clone(), text.clone())
+    text
+}
+
+priv fn preset_layer(owner: str, name: str, params: Vec<Parameter>, mut refs: Map<str, str>) -> Parsed needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    if fabrics().contains(name) { return parse(fabric(name), "extends", params, 0)? }
     if !name.ends_with(".preset") {
         fail problem("E_PRESET", ("preset", name.clone()), "expected a built-in name or .preset file", fabrics())
     }
     let path = std.path.join(std.path.parent(owner) ?? "", name)
-    let layer = parse(source_text(path)?, "extends", params)?
-    let names = file_colors(path, mut layer)?
-    substitute(mut layer, names)?
+    let layer = parse(reference_text(path, mut refs)?, "extends", params, 0)?
+    let names = file_colors(path, mut layer.values, mut refs)?
+    substitute(mut layer.values, names)?
     layer
 }
 
+priv fn preset_name(owner: str, name: str) -> str {
+    if fabrics().contains(name) { name.clone() } else { std.path.join(std.path.parent(owner) ?? "", name) }
+}
+
 // A recipe selects a preset; only the preset may select one parent. No recursion.
-priv fn preset(owner: str, name: str, params: Vec<Parameter>) -> Map<str, str> needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+priv fn preset(owner: str, name: str, params: Vec<Parameter>, mut trace: Trace, mut refs: Map<str, str>) -> Map<str, str> needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
     let fields: Map<str, str> = Map.new()
     for p in params { fields.insert(p.name.clone(), p.default_value.clone()) }
-    if name == "linen" { return fields }
-    let child = if fabrics().contains(name) { parse(fabric(name), "extends", params)? } else { preset_file(owner, name, params)? }
-    if child.remove("extends") is .Some(base) && base != "linen" {
-        let path = std.path.join(std.path.parent(owner) ?? "", name)
-        let parent = if fabrics().contains(base) { parse(fabric(base), "extends", params)? } else { preset_file(path, base, params)? }
-        if parent.contains("extends") {
-            fail problem("E_INHERITANCE", ("extends", base), "only one level of preset inheritance allowed; parent must not extend a preset", ["linen"])
-        }
-        apply_settings(mut fields, parent)?
-        tint(mut fields, params)?
-        let _ = recipe(fields, params)?
+    if name.is_empty() { return fields }
+    if name == "linen" {
+        linen_origin(mut trace, "preset", params)
+        return fields
     }
-    apply_settings(mut fields, child)?
-    tint(mut fields, params)?
-    let _ = recipe(fields, params)?
+    let path = preset_name(owner, name)
+    let child = preset_layer(owner, name, params, mut refs)?
+    if child.values.remove("extends") is .Some(base) {
+        if base == "linen" {
+            linen_origin(mut trace, "parent", params)
+        } else {
+            let parent = preset_layer(path, base, params, mut refs)?
+            if parent.values.contains("extends") {
+                fail problem("E_INHERITANCE", ("extends", base), "only one level of preset inheritance allowed; parent must not extend a preset", ["linen"])
+            }
+            resolve_layer(mut fields, mut trace, parent, "parent", preset_name(path, base), params)?
+        }
+    }
+    resolve_layer(mut fields, mut trace, child, "preset", path, params)?
     fields
 }
 

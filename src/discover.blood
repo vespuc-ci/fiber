@@ -18,13 +18,31 @@ priv fn explain(p: Parameter) -> str {
 priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std.sys.Stdio } fails { Invalid, std.sys.IoError } {
     let json = args[args.len() - 1] == "--json"
     let end = if json { args.len() - 1 } else { args.len() }
+    let refs: Map<str, str> = Map.new()
+    if args[0] == "schema" && json && end >= 2 && !args[1].starts_with("--") {
+        if end != 2 && end != 4 && end != 6 { fail usage(args) }
+        if end >= 4 && (args[2] != "--field" || args[3].is_empty() || args[3].starts_with("--")) { fail usage(args) }
+        if end == 6 && (args[4] != "--variant" || !slug(args[5])) { fail usage(args) }
+        let path = args[1]
+        let source = source_text(path)?
+        let report = if end == 2 {
+            let doc = resolve_document(path, source, params, mut refs)?
+            field_report(path, doc, params, revision(source, refs)?)?
+        } else {
+            let variant = if end == 6 { args[5] } else { "" }
+            let doc = selected_document(path, source, params, mut refs, variant)?
+            scoped_field_report(path, doc, params, revision(source, refs)?, args[3])?
+        }
+        std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+        return
+    }
     if args[0] == "schema" && end == 1 && json {
         let schema = Schema { version: VERSION, parameters: params.clone(), presets: fabrics(), controls: controls(), colors: named_colors(), color_settings: color_parameters(), inspection: inspection_spec(params) }
         std.sys.Stdio.write_out("${std.json.encode(schema)}\n")?
         return
     }
     if args[0] == "list" && (end == 2 || end == 3) && args[1] == "colors" {
-        let names = if end == 3 { load_colors(args[2])? } else { named_colors() }
+        let names = if end == 3 { load_colors(args[2], mut refs)? } else { named_colors() }
         if json { std.sys.Stdio.write_out("${std.json.encode(names)}\n")? }
         else {
             for key in names.keys_view() { std.sys.Stdio.write_out("$key = ${token(names, key)?}\n")? }
@@ -63,7 +81,8 @@ priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std
     if !fabrics().contains(name) && !name.ends_with(".preset") {
         fail problem("E_DESCRIBE", ("name", name.clone()), "expected a built-in, .preset file, control or parameter", ["linen", "threads"])
     }
-    let fields = preset("", name, params)?
+    let trace = Trace {}
+    let fields = preset("", name, params, mut trace, mut refs)?
     let example = "preset = $name"
     if json {
         let desc = Description { version: VERSION, name: name.clone(), effective: fields, example }

@@ -1,6 +1,6 @@
 namespace fiber
 
-priv const HELP: str = "Fiber | opaque woven cloth\n  csfiber list presets [DIR] [--json]\n  csfiber list colors [FILE.palette] [--json]\n  csfiber describe PRESET|FILE.preset|PARAMETER [--json]\n  csfiber schema --json\n  csfiber check RECIPE [SIZE] [--profile standard|layered]\n  csfiber expand RECIPE\n  csfiber bake RECIPE NEW_DIR [SIZE] [--profile standard|layered]\nStart with preset = linen in a .fiber file. One key = value per line.\nUse [variant name] sections for collections. SIZE defaults to 1024 px.\nNEW_DIR must not exist. Exit 1 I/O, 2 invalid.\n"
+priv const HELP: str = "Fiber | opaque woven cloth\n  csfiber list presets [DIR] [--json]\n  csfiber list colors [FILE.palette] [--json]\n  csfiber describe PRESET|FILE.preset|PARAMETER [--json]\n  csfiber schema [RECIPE] --json\n  csfiber check RECIPE [SIZE] [--profile standard|layered]\n  csfiber schema RECIPE --field ID [--variant NAME] --json\n  csfiber expand RECIPE [--variant NAME]\n  csfiber bake RECIPE NEW_DIR [SIZE] [--profile standard|layered]\nStart with preset = linen in a .fiber file. One key = value per line.\nUse [variant name] sections for collections. SIZE defaults to 1024 px.\nNEW_DIR must not exist. Exit 1 I/O, 2 invalid.\n"
 
 @derive(std.Json)
 priv struct Report {
@@ -21,6 +21,8 @@ priv fn usage(args: Vec<str>) -> Invalid {
 priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Invalid, std.sys.IoError } {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" || (args.len() == 2 && args[1] == "--help") {
         std.sys.Stdio.write_out(HELP)?
+        std.sys.Stdio.write_out("  csfiber surface check RECIPE [SIZE]\n  csfiber surface bake RECIPE NEW_DIR [SIZE]\n  csfiber surface quality BAKE_DIR\n  csfiber surface edit RECIPE --revision REV --scope recipe --field ID --value VALUE\nUse family = walnut | painted_metal | mineral. Optional seed = 42, mask_locked = true.\nEdit varnish | paint | polish respectively (0..1, default 0.5). Check returns revision and material_layers. SIZE 128..2048, default 512.\n")?
+        std.sys.Stdio.write_out("  csfiber edit RECIPE --revision REV --scope recipe|variant [--variant NAME] --field ID --value VALUE\n")?
         let spec = inspection_spec(parameters())
         for command in spec.commands { std.sys.Stdio.write_out("  csfiber $command\n")? }
         std.sys.Stdio.write_out("CPU proofs: 128..512 px (384 default); use --vary sheen=0.1:0.7. Not a final bake.\n")?
@@ -30,7 +32,17 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
         std.sys.Stdio.write_out("$VERSION\n")?
         return
     }
+    if args[0] == "surface" {
+        let result = surface_command(args.slice(1, args.len()))?
+        std.sys.Stdio.write_out("$result\n")?
+        return
+    }
     let params = parameters()
+    if args[0] == "edit" {
+        let candidate = edit(args, params)?
+        std.sys.Stdio.write_out("${std.json.encode(candidate)}\n")?
+        return
+    }
     if args[0] == "quality" {
         if args.len() != 2 { fail usage(args) }
         let result = inspect_bake(args[1], params)?
@@ -50,7 +62,13 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
     let required: u64 = if render { 3 } else { 2 }
     let end = args.len()
     let profile = "standard"
-    if expand && end != 2 { fail usage(args) }
+    if expand && end != 2 {
+        if end != 4 || args[1].starts_with("--") || args[2] != "--variant" || !slug(args[3]) { fail usage(args) }
+        let refs: Map<str, str> = Map.new()
+        let selected = selected_document(args[1], source_text(args[1])?, params, mut refs, args[3])?
+        std.sys.Stdio.write_out(selected.entries[0].full)?
+        return
+    }
     if end >= required + 2 && args[end - 2] == "--profile" {
         profile = args[end - 1].clone()
         end -= 2
@@ -126,13 +144,13 @@ priv fn save_recipe(dir: str, source: str, expanded_text: str) needs { std.sys.F
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         execute(std.os.args()) catch {
-            Invalid { code, message, field, value, rule, alternatives } => {
-                std.sys.Stdio.eprintln(std.json.encode(Invalid { code, message, field, value, rule, alternatives }))
+            Invalid { diagnostic } => {
+                std.sys.Stdio.eprintln(std.json.encode(diagnostic))
                 return 2
             },
             std.sys.IoError { kind, path } => {
                 let code = if kind is .Exists { "E_EXISTS" } else { "E_IO" }
-                std.sys.Stdio.eprintln(std.json.encode(problem(code, ("path", path), kind.message(), [])))
+                std.sys.Stdio.eprintln(std.json.encode(problem(code, ("path", path), kind.message(), []).diagnostic))
                 return 1
             },
         }

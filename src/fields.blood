@@ -1,0 +1,145 @@
+namespace fiber
+
+@derive(std.Json)
+priv struct Origin {
+    scope: str, name: str, key: str, value: str, span: Vec<u64> = []
+}
+
+// Only the winning definitions travel with a material. Inputs retain controls
+// and color requests that are consumed rather than copied to the bake recipe.
+priv struct Trace {
+    origins: Map<str, Origin> = Map.new(), inputs: Map<str, str> = Map.new(),
+    local: Map<str, Literal> = Map.new()
+}
+
+// Explicit linen selects the schema baseline; omission selects plain defaults.
+priv fn linen_origin(mut trace: Trace, scope: str, params: Vec<Parameter>) {
+    for p in params {
+        trace.origins.insert(p.name.clone(), Origin { scope: scope.clone(), name: "linen", key: p.name.clone(), value: p.default_value.clone() })
+    }
+}
+
+priv fn resolve_layer(mut fields: Map<str, str>, mut trace: Trace, layer: Parsed, scope: str, name: str, params: Vec<Parameter>) fails { Invalid } {
+    let drivers = apply_settings(mut fields, layer.values)?
+    tint(mut fields, params, mut drivers)?
+    let _ = recipe(fields, params)?
+
+    // Dye options belong to one color request, not the next layer's request.
+    if layer.values.contains("color") {
+        for key in ["group", "color_mode"] {
+            let _ = trace.origins.remove(key)
+            let _ = trace.inputs.remove(key)
+        }
+    }
+    let preset_scope = scope == "preset" || scope == "parent"
+    let builtin = preset_scope && fabrics().contains(name)
+    for key in layer.literals.keys_view() {
+        if key == "preset" || key == "extends" || (preset_scope && key == "palette") { continue }
+        let literal = token(layer.literals, key)?
+        let span: Vec<u64> = if builtin { [] } else { literal.span.clone() }
+        trace.origins.insert(key.clone(), Origin { scope: scope.clone(), name: name.clone(), key: key.clone(), value: literal.value.clone(), span })
+        if !fields.contains(key) { trace.inputs.insert(key.clone(), layer.values.lookup(key) ?? literal.value.clone()) }
+    }
+    for key in drivers.keys_view() {
+        let origin = token(trace.origins, token(drivers, key)?)?
+        trace.origins.insert(key.clone(), origin)
+    }
+    if scope == "recipe" || scope == "variant" { trace.local = layer.literals.clone() }
+}
+
+@derive(std.Json)
+priv struct Field {
+    id: str, role: str, kind: str, unit: str, bounds: Vec<f64>, editable: bool,
+    effective: str, written: Option<Literal>, origin: Origin, inherits: str,
+    @std.Json(omit_empty) rule: str = "",
+    @std.Json(omit_empty) choices: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Derived {
+    warp_pitch_mm: f64, weft_pitch_mm: f64, minimum_pixels: u64, weave: str
+}
+
+@derive(std.Json)
+priv struct Target {
+    scope: str, variant: str, fields: Vec<Field>, derived: Derived
+}
+
+@derive(std.Json)
+priv struct FieldReport {
+    schema: str = "fiber/fields/1", version: str, source: str, revision: str, targets: Vec<Target>
+}
+
+priv fn describe_field(p: Parameter, role: str, e: Entry, r: Recipe) -> Field fails { Invalid } {
+    let key = p.name
+    let value = e.fields.lookup(key) ?? e.trace.inputs.lookup(key) ?? p.default_value.clone()
+    let origin = e.trace.origins.lookup(key) ?? Origin { scope: "default", name: "", key: key.clone(), value: p.default_value.clone() }
+    let inherits = ""
+    if key == "weft_threads" && integer(key, value)? == 0 { inherits = "threads" }
+    if key == "weft_diameter_mm" && decimal(key, value)? == 0.0 { inherits = "diameter_mm" }
+    if !inherits.is_empty() { value = token(e.fields, inherits)? }
+
+    let editable = true
+    if key == "palette" { editable = false }
+    if key == "group" || key == "color_mode" { editable = e.trace.local.contains("color") }
+    // A dye only pins the slots it writes in this target, not inherited
+    // colors or the group labels inferred before recoloring.
+    let local_dye = origin.key == "color" && (origin.scope == "recipe" || origin.scope == "variant")
+    if local_dye && (key == "warp" || key == "weft" || key == "ink") { editable = false }
+    if role == "control" && key != "sheen" {
+        editable = false
+        for target in p.affects { if !e.trace.local.contains(target) { editable = true } }
+    }
+    Field { id: key.clone(), role: role.clone(), kind: p.kind.clone(), unit: p.unit.clone(),
+        bounds: field_bounds(p, r), editable, effective: value, written: e.trace.local.lookup(key), origin, inherits }
+}
+
+priv fn target_fields(e: Entry, r: Recipe, params: Vec<Parameter>) -> Vec<Field> fails { Invalid } {
+    let fields: Vec<Field> = []
+    for p in controls() { fields.push(describe_field(p, "control", e, r)?) }
+    for p in color_parameters() { fields.push(describe_field(p, "color", e, r)?) }
+    for p in params {
+        if p.name != "sheen" { fields.push(describe_field(p, "parameter", e, r)?) }
+    }
+    fields
+}
+
+priv fn field_report(path: str, doc: Document, params: Vec<Parameter>, revision: str) -> FieldReport fails { Invalid } {
+    let targets: Vec<Target> = []
+    let scope = if doc.collection { "variant" } else { "recipe" }
+    for e in doc.entries {
+        let r = recipe(e.fields, params)?
+        let fields = target_fields(e, r, params)?
+        let derived = derived_fields(r)
+        targets.push(Target { scope: scope.clone(), variant: e.name.clone(), fields, derived })
+    }
+    FieldReport { version: VERSION, source: path.clone(), revision: revision.clone(), targets }
+}
+
+priv fn derived_fields(r: Recipe) -> Derived {
+    Derived { warp_pitch_mm: r.tile_mm / r.threads.to_f64(), weft_pitch_mm: r.tile_mm / r.horizontal.count.to_f64(),
+        minimum_pixels: minimum_size(r), weave: std.text.join(r.rows, "/") }
+}
+
+priv fn scoped_field_report(path: str, doc: Document, params: Vec<Parameter>, rev: str, id: str) -> FieldReport fails { Invalid } {
+    let entry = doc.entries[0]
+    let scope = if doc.collection { "variant" } else { "recipe" }
+    let r = recipe(entry.fields, params)?
+    if field_definition(id, params) is .Some(definition) {
+        let (p, role) = definition
+        let field = describe_field(p, role, entry, r)?
+        field.rule = p.rule.clone()
+        field.choices = p.choices.clone()
+        let target = Target { scope, variant: entry.name.clone(), fields: [field], derived: derived_fields(r) }
+        return FieldReport { version: VERSION, source: path.clone(), revision: rev.clone(), targets: [target] }
+    }
+    let error = problem("E_UNKNOWN", ("field", id.clone()), "expected a field id from schema RECIPE --json", [])
+    fail scoped_error(move error.diagnostic, scope, entry.name, params)
+}
+
+priv fn field_definition(id: str, params: Vec<Parameter>) -> Option<(Parameter, str)> {
+    for p in controls() { if p.name == id { return .Some((p.clone(), "control")) } }
+    for p in color_parameters() { if p.name == id { return .Some((p.clone(), "color")) } }
+    for p in params { if p.name == id { return .Some((p.clone(), "parameter")) } }
+    .None
+}
