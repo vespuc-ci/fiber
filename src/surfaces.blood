@@ -23,23 +23,48 @@ priv struct SurfacePlan {
     @std.Json(omit_empty) scope: str = ""
 }
 
+@derive(Copy)
+priv enum SurfaceKind { Wood, Plywood, Coated, Concrete, Bare, Marble, Granite, Travertine }
+
 priv struct FinishRecipe {
+    kind: SurfaceKind,
     family: str, detail: str, control: str, seed: u64, locked: bool, amount: f64,
     base: Color, tile_mm: f64, height_scale_mm: f64,
     grain_mm: f64, grain_flow: f64, scratch_density: f64, pore_depth_mm: f64,
+    knot_mm: f64, quarter: bool, ply_mm: f64,
+    vertical: bool, brush_mm: f64, machining: f64, machining_mm: f64,
+    vein_spacing_mm: f64, branching: f64, crystal_mm: f64, cavity_density: f64,
     micrograin: f64, micrograin_mm: f64, micrograin_depth_mm: f64, micrograin_key: u64,
     fields: Vec<SurfaceField>, local: Map<str, Literal>, full: str
 }
 
-priv fn surface_families() -> Vec<str> { ["walnut", "painted_metal", "mineral"] }
+priv fn surface_families() -> Vec<str> {
+    ["walnut", "painted_metal", "mineral", "oak", "pine", "plywood", "steel", "aluminium", "copper", "brass",
+        "marble", "granite", "travertine"]
+}
+
+priv fn structure_field(id: str, unit: str, value: str, lo: f64, hi: f64) -> SurfaceField {
+    SurfaceField { id: id.clone(), unit: unit.clone(), default_value: value.clone(), bounds: [lo,hi],
+        changes_mask: true, channels: ["base_color", "roughness", "height_mm", "normal"] }
+}
 
 priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
     let parsed = assignments(source, [], 0, "family = walnut")?
     let family = parsed.values.lookup("family") ?? ""
-    let (detail, control, tint) = match family {
-        "walnut" => ("grain", "varnish", "75452E"),
-        "painted_metal" => ("scratches", "paint", "347397"),
-        "mineral" => ("pores", "polish", "B8B2A6"),
+    let (kind, detail, control, tint): (SurfaceKind, str, str, str) = match family {
+        "walnut" => (.Wood, "grain", "varnish", "75452E"),
+        "oak" => (.Wood, "grain", "varnish", "AF7844"),
+        "pine" => (.Wood, "grain", "varnish", "C99456"),
+        "plywood" => (.Plywood, "plies", "varnish", "DCB581"),
+        "painted_metal" => (.Coated, "scratches", "paint", "347397"),
+        "mineral" => (.Concrete, "pores", "polish", "B8B2A6"),
+        "steel" => (.Bare, "brush", "polish", "C5C7C9"),
+        "aluminium" => (.Bare, "brush", "polish", "F1F2F3"),
+        "copper" => (.Bare, "brush", "polish", "F6C1A3"),
+        "brass" => (.Bare, "brush", "polish", "EAC779"),
+        "marble" => (.Marble, "veins", "polish", "DEDCD6"),
+        "granite" => (.Granite, "mica", "polish", "B68F81"),
+        "travertine" => (.Travertine, "cavities", "polish", "CEB48F"),
         _ => fail problem("E_FAMILY", ("family", family), "choose a surface family", surface_families()),
     }
     let metal = family == "painted_metal"
@@ -52,10 +77,28 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
         SurfaceField { id: "color", kind: "RRGGBB", unit: "sRGB", default_value: tint, channels: ["base_color"] },
         SurfaceField { id: control.clone(), unit: "ratio", default_value: "0.5", bounds: [0.0,1.0], channels: ["roughness"] }
     ]
-    if family == "walnut" {
-        fields.push(SurfaceField { id: "grain_mm", unit: "mm", default_value: "5.5", bounds: [2.0,16.0], changes_mask: true, channels: structure.clone() })
-        fields.push(SurfaceField { id: "grain_flow", unit: "ratio", default_value: "0.7", bounds: [0.0,1.0], changes_mask: true, channels: structure })
-    } else {
+    if kind is .Bare {
+        for f in bare_fields(family) { fields.push(f.clone()) }
+    } else if kind is .Marble {
+        fields.push(structure_field("vein_spacing_mm", "mm", "28", 10.0, 50.0))
+        fields.push(structure_field("branching", "ratio", "0.83", 0.0, 1.0))
+    } else if kind is .Granite {
+        fields.push(structure_field("crystal_mm", "mm", "2.4", 0.6, 6.0))
+    } else if kind is .Travertine {
+        fields.push(structure_field("cavity_density", "ratio", "0.68", 0.0, 1.0))
+        fields.push(SurfaceField { id: "pore_depth_mm", unit: "mm", default_value: "0.78", bounds: [0.0,1.0], channels: ["height_mm", "normal"] })
+    } else if kind is .Plywood {
+        fields.push(structure_field("ply_mm", "mm", "1.4", 0.6, 4.0))
+    } else if kind is .Wood {
+        let spacing = match family { "oak" => "3.8", "pine" => "6.5", _ => "5.5" }
+        fields.push(structure_field("grain_mm", "mm", spacing, 2.0, 16.0))
+        fields.push(structure_field("grain_flow", "ratio", "0.7", 0.0, 1.0))
+        if family != "walnut" {
+            fields.push(structure_field("knot_mm", "mm", "6", 0.0, 12.0))
+            fields.push(SurfaceField { id: "cut", kind: "enum", unit: "sawing", default_value: "flat",
+                choices: ["flat", "quarter"], changes_mask: true, channels: structure })
+        }
+    } else if metal || family == "mineral" {
         if metal {
             fields.push(SurfaceField { id: "scratch_density", unit: "ratio", default_value: "0.45", bounds: [0.0,1.0], changes_mask: true, channels: structure })
         } else {
@@ -79,6 +122,8 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
     let seed: u64 = 0
     let grain_seed: Option<u64> = .None
     let locked = false
+    let vertical = false
+    let quarter = false
     let base = Color { r: 0.0, g: 0.0, b: 0.0 }
     for f in mut fields {
         let raw = parsed.values.lookup(f.id) ?? f.default_value.clone()
@@ -105,17 +150,24 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
                 Invalid { .. } => fail problem("E_COLOR", (f.id.clone(),raw), "expected six sRGB hex digits", [f.default_value.clone()])
             }
         } else if !f.choices.contains(raw) {
-            fail problem("E_VALUE", (f.id.clone(),raw), "expected a boolean", f.choices.clone())
-        } else { locked = raw == "true" }
+            fail problem("E_VALUE", (f.id.clone(),raw), "choose one of the listed values", f.choices.clone())
+        } else if f.id == "mask_locked" { locked = raw == "true" }
+        else if f.id == "brush_direction" { vertical = raw == "vertical" }
+        else if f.id == "cut" { quarter = raw == "quarter" }
         full.push("${f.id} = $raw\n")
         f.effective = raw
     }
     if full.len() > 65536 { fail problem("E_INPUT", ("bytes", "${full.len()}"), "expanded recipe exceeds 65536 bytes", []) }
-    let scale = if family == "mineral" { 1.25 } else { 0.4 }
+    let scale = if family == "mineral" || family == "travertine" { 1.25 } else { 0.4 }
     let amount = numbers.lookup(control) ?? 0.0
-    FinishRecipe { family, detail, control, seed, locked, base, height_scale_mm: scale,
+    FinishRecipe { kind, family, detail, control, seed, locked, base, height_scale_mm: scale, vertical,
+        brush_mm: numbers.lookup("brush_mm") ?? 0.0, machining: numbers.lookup("machining") ?? 0.0,
+        machining_mm: numbers.lookup("machining_mm") ?? 0.0,
+        vein_spacing_mm: numbers.lookup("vein_spacing_mm") ?? 0.0, branching: numbers.lookup("branching") ?? 0.0,
+        crystal_mm: numbers.lookup("crystal_mm") ?? 0.0, cavity_density: numbers.lookup("cavity_density") ?? 0.0,
         tile_mm: numbers.lookup("tile_mm") ?? 0.0, amount,
         grain_mm: numbers.lookup("grain_mm") ?? 0.0, grain_flow: numbers.lookup("grain_flow") ?? 0.0,
+        knot_mm: numbers.lookup("knot_mm") ?? 0.0, quarter, ply_mm: numbers.lookup("ply_mm") ?? 0.0,
         scratch_density: numbers.lookup("scratch_density") ?? 0.0, pore_depth_mm: numbers.lookup("pore_depth_mm") ?? 0.0,
         micrograin: numbers.lookup("micrograin") ?? 0.0, micrograin_mm: numbers.lookup("micrograin_mm") ?? 0.0,
         micrograin_depth_mm: numbers.lookup("micrograin_depth_mm") ?? 0.0, micrograin_key: grain_seed ?? (seed ^ 0x6d6963726f),
@@ -144,7 +196,8 @@ priv fn finish_edit(source: str, r: FinishRecipe, request: Edit) -> Candidate fa
             let changed = match f.id {
                 "seed" => r.seed != next.seed,
                 "micrograin_seed" => r.micrograin_key != next.micrograin_key || (f.effective == "auto") != (request.value == "auto"),
-                _ => decimal(f.id,f.effective)? != decimal(f.id,request.value)?,
+                _ => if f.kind == "number" { decimal(f.id,f.effective)? != decimal(f.id,request.value)? }
+                    else { f.effective != request.value },
             }
             if changed { fail problem("E_LOCKED", (f.id.clone(), request.value.clone()), "surface masks are locked", ["mask_locked = false"]) }
         }
@@ -197,10 +250,15 @@ priv fn surface_plan(r: FinishRecipe, source: str, n: u64, baked: bool) -> Surfa
 priv struct SurfacePoint { mask: f64, dye: Color, roughness: f64, metallic: f64, height_mm: f64, grain_mask: f64 = 0.0 }
 
 priv fn sample_surface(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
-    match r.family {
-        "walnut" => wood_point(r,u,v),
-        "painted_metal" => metal_point(r,u,v),
-        _ => mineral_point(r,u,v),
+    match r.kind {
+        .Wood => wood_point(r,u,v),
+        .Plywood => plywood_point(r,u,v),
+        .Coated => metal_point(r,u,v),
+        .Concrete => mineral_point(r,u,v),
+        .Bare => bare_point(r,u,v),
+        .Marble => marble_point(r,u,v),
+        .Granite => granite_point(r,u,v),
+        .Travertine => travertine_point(r,u,v),
     }
 }
 
@@ -287,6 +345,7 @@ priv fn surface_command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Inva
         // Reconstruct that exact pair of files, never trust saved layer paths.
         let full = r.full.clone()
         if std.json.encode(plan) != raw {
+            if r.family != "walnut" && r.family != "painted_metal" && r.family != "mineral" { fail bad_manifest(dir) }
             full = "family = ${r.family}\n"
             plan.fields.clear()
             for f in r.fields {

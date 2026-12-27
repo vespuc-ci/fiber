@@ -12,29 +12,48 @@ priv fn wood_field(key: u64, tile: f64, u: f64, v: f64, width: f64, run: f64) ->
     filaments(key, u + 0.37 / across.to_f64(), across, frac(v) * along.to_f64() + 0.61, along)
 }
 
+// Fade the displacement before the nearest wrapped branch changes.
+priv fn wood_knot(key: u64, tile: f64, u: f64, v: f64, radius: f64) -> (f64,f64) {
+    if radius == 0.0 { return (u,0.0) }
+    let dx = (frac(u - 0.5*jitter(key,811)) - 0.5)*tile
+    let dy = (frac(v - 0.5*jitter(key,823)) - 0.5)*tile
+    let d = std.f64.sqrt(dx*dx + dy*dy)
+    let reach = std.f64.minimum(3.0*radius,0.5*tile)
+    if d >= reach { return (u,0.0) }
+    let bend = smooth(std.f64.minimum(1.0,(reach-d)/(reach-radius)))
+    let core = smooth(std.f64.clamp(5.5 - 5.0*d/radius,0.0,1.0))
+    let ring = frac(d/1.1 + 0.12*wood_field(key ^ 827,tile,u,v,1.3,1.3))
+    (frac(u - 0.9*dx*bend/tile),core*(0.68 + 0.32*smooth(ring)))
+}
+
 priv fn wood_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
     let tile = r.tile_mm
     let key = r.seed
+    let pine = r.family == "pine"
+    let oak = r.family == "oak"
+    let (cut,knot) = wood_knot(key,tile,u,v,r.knot_mm)
+    let flow = if r.quarter { 0.24*r.grain_flow } else { r.grain_flow }
     // Stagger the bends across the cut. Fibres follow this path but their
     // width stays independent of the spacing between growth rings.
     let columns = wood_cells(tile, 22.0)
-    let y = v + 12.0*noise(key ^ 29, u*columns.to_f64(), columns) / tile
-    let sweep = wood_field(key ^ 53, tile, u, y, 24.0, 48.0)
-    let bend = wood_field(key ^ 89, tile, u, v, 11.0, 33.0)
-    let drift = wood_field(key ^ 131, tile, u, y, 4.5, 14.0)
-    let x = u + r.grain_flow * (5.5*sweep + 1.7*bend + 0.40*drift) / tile
+    let y = v + 12.0*noise(key ^ 29, cut*columns.to_f64(), columns) / tile
+    let sweep = wood_field(key ^ 53, tile, cut, y, 24.0, 48.0)
+    let bend = wood_field(key ^ 89, tile, cut, v, 11.0, 33.0)
+    let drift = wood_field(key ^ 131, tile, cut, y, 4.5, 14.0)
+    let x = cut + flow * (5.5*sweep + 1.7*bend + 0.40*drift) / tile
 
-    // Earlywood tapers off gradually on the latewood side. Width and
-    // pigment change from season to season and along each band.
+    // Radial cuts show straighter rings. Pine darkens into dense latewood
+    // before the sharp spring boundary, opposite to the hardwood pores.
     let rings = wood_cells(tile, r.grain_mm)
     let growth = wood_field(key ^ 173, tile, x, v, 2.2*r.grain_mm, 56.0)
-    let phase = frac(x) * rings.to_f64() + 0.72*growth + 0.75
+    let spread = if r.quarter { 0.23 } else { 0.72 }
+    let phase = frac(x) * rings.to_f64() + spread*growth + 0.75
     let season = jitter(key ^ 223, phase.to_u64() % rings)
     let distance = frac(phase) - 0.5
     let pigment = wood_field(key ^ 281, tile, x, y, 2.6, 32.0)
-    let width = if distance < 0.0 { 0.075 } else { 0.32 + 0.10*season + 0.075*pigment }
-    let early = smooth(std.f64.maximum(0.0, 1.0 - std.f64.abs(distance) / width))
-    let band = early * (0.58 + 0.26*season + 0.16*pigment)
+    let width = if (distance < 0.0) != pine { 0.075 } else { 0.32 + 0.10*season + 0.075*pigment }
+    let peak = smooth(std.f64.maximum(0.0, 1.0 - std.f64.abs(distance) / width))
+    let band = if pine { peak * (0.94 + 0.16*season) } else { peak * (0.58 + 0.26*season + 0.16*pigment) }
 
     let heart = wood_field(key ^ 349, tile, x, v, 11.0, 63.0)
     let ribbon = wood_field(key ^ 433, tile, x, v, 0.92, 24.0)
@@ -43,18 +62,49 @@ priv fn wood_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
     let fibre = wood_field(key ^ 601, tile, strand, v, 0.115, 3.8)
     let fuzz = wood_field(key ^ 683, tile, strand, v, 0.062, 0.37)
 
-    // Open longitudinal vessels are more numerous in earlywood. Stagger
-    // the ends of neighbouring pores so they don't line up across a ring.
-    let vessel = wood_field(key ^ 773, tile, strand, v + 1.1*ribbon/tile, 0.135, 1.7)
-    let pore = smooth(std.f64.clamp((vessel + 0.23*early - 0.50) * 2.35, 0.0, 1.0))
+    // Oak's large vessels cluster in spring bands; walnut's are scattered.
+    let pore = 0.0
+    if !pine {
+        let vessel = wood_field(key ^ 773, tile, strand, v + 1.1*ribbon/tile, if oak { 0.26 } else { 0.135 }, 1.7)
+        pore = if oak { peak * smooth(std.f64.clamp(1.6*vessel + 0.43,0.0,1.0)) * (1.0-knot) }
+            else { smooth(std.f64.clamp((vessel + 0.23*peak - 0.50) * 2.35, 0.0, 1.0)) }
+    }
+    let ray = if oak && r.quarter { smooth(std.f64.clamp(3.0*wood_field(key ^ 787,tile,v,x,0.38,4.0)-1.5,0.0,1.0)) } else { 0.0 }
     let threads = 0.22*bundle + 0.18*fibre + 0.14*fuzz
-    let tone = 0.41*heart + 0.27*pigment + 0.23*ribbon
-    let light = (1.05 + tone) * (1.0 + threads) * (1.0 - 0.52*band) * (1.0 - 0.60*pore)
+    let tone = 0.41*heart + 0.27*pigment + 0.23*ribbon + 0.34*ray
+    let light = (1.05 + tone) * (1.0 + threads) * (1.0 - 0.52*band) * (1.0 - 0.60*pore) * (1.0 - 0.78*knot)
     let warmth = 0.19*heart - 0.14*pigment + 0.07*bundle
     let dye = Color { r: r.base.r * light, g: r.base.g * light * (1.21 - 0.5*warmth),
         b: r.base.b * light * (1.49 - warmth) }
-    let mask = std.f64.clamp(0.34 + 0.45*band - 0.36*tone - 0.52*threads + 0.52*pore, 0.0, 1.0)
+    let mask = std.f64.clamp(0.34 + 0.45*band - 0.36*tone - 0.52*threads + 0.52*pore + 0.52*knot, 0.0, 1.0)
+    let ridge = if pine { 0.024 } else { -0.013 }
+    let relief = 0.18 + 0.032*threads + ridge*band - 0.066*pore - 0.035*knot + 0.008*ray
+    wood_finish(r,mask,dye,relief,pore)
+}
+
+// Round pairs, not individual veneers: end grain always meets long grain
+// across the repeat. A thin recessed glue line follows each joint.
+priv fn plywood_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let tile = r.tile_mm
+    let count = 2*wood_cells(tile,2.0*r.ply_mm)
+    let pitch = tile/count.to_f64()
+    let across = v + 0.055*wood_field(r.seed ^ 853,tile,v,u,3.8,24.0)/tile
+    let phase = frac(across)*count.to_f64() + 0.5
+    let layer = phase.to_u64() % count
+    let key = r.seed ^ (layer*7919)
+    let end = layer % 2 == 1
+    let glue = smooth(std.f64.maximum(0.0,1.0 - (0.5-std.f64.abs(frac(phase)-0.5))*pitch/0.105))
+    let fibre = wood_field(key ^ 857,tile,across,u,0.15,if end { 0.21 } else { 9.0 })
+    let grain = wood_field(key ^ 859,tile,across,u,0.48,if end { 1.2 } else { 18.0 })
+    let shade = (if end { 0.42 } else { 0.12 }) + 0.10*jitter(r.seed,layer) + 0.18*grain + 0.21*fibre
+    let mask = mix(std.f64.clamp(shade,0.0,1.0),1.0,glue)
+    let light = 1.14 - 0.87*mask
+    let dye = Color { r: r.base.r*light, g: r.base.g*light, b: r.base.b*light }
+    let relief = mix(0.19 - 0.035*shade,0.14,glue)
+    wood_finish(r,mask,dye,relief,0.0)
+}
+
+priv fn wood_finish(r: FinishRecipe, mask: f64, dye: Color, relief: f64, pore: f64) -> SurfacePoint {
     let roughness = mix(0.61 + 0.18*mask, 0.16 + 0.09*mask, r.amount) + 0.12*pore
-    let relief = 0.18 + 0.032*threads - 0.013*band - 0.066*pore
     SurfacePoint { mask, dye, roughness, metallic: 0.0, height_mm: relief }
 }
