@@ -207,12 +207,39 @@ micrograin_depth_mm = 0.012
 
 Use `--scope variant --variant twill` with `edit` to target just that member. A value may come from a shared header, palette or preset. Don't overwrite the origin to change one variant. Keep relative references valid when saving `source`; use `expand` for a standalone recipe.
 
+## Export surface channels
+
+```sh
+f=./out/csfiber
+work=$(mktemp -d out/export.XXXXXX)
+r=examples/mat09-rust.fiber
+"$f" surface check "$r" 512
+"$f" surface bake "$r" "$work/mask" 1024x512 --channels rust
+"$f" surface bake "$r" "$work/metal" 512 --channels normal,roughness,metallic --target gltf
+"$f" surface quality "$work/metal"
+"$f" surface bake "$work/metal/recipe.fiber" "$work/replay" 512 --channels normal,roughness,metallic --target gltf
+"$f" generate glass "$work/pane" 4096 --set tile_mm=100 --channels roughness,normal
+```
+
+`surface check`, `surface bake` and surface `generate` accept a square side or `WIDTHxHEIGHT` (128–8192 per axis). Start at 128–512 for previews. Each pixel integrates four fresh samples. Both axes still span `tile_mm`: a rectangular image changes texel spacing, not the physical shape of a tile. Memory scales with pixels and selected maps; a full 8192² set can require over a GiB of RAM. Use a fresh directory for each bake.
+
+Read `layers[].file` from native `surface check` without `.png` for valid input names. Omit `--channels` for the whole set. Select `normal` without writing its intermediate height map. Use named coverage masks such as `joint`, `scratches` or `rust` rather than assuming a numeric material ID. In extended manifests, `delivery` records width, height, input channels (empty means all) and target for replay; `pixels` is the width. Older square native manifests need only `pixels`. `layers` lists the actual PNGs, not shader connections.
+
+| `--target` | Texture convention |
+|---|---|
+| `native` (default), `blender` | Separate maps, OpenGL +Y normal, roughness. Use Non-Color for data in Blender. |
+| `gltf` | glTF 2.0 +Y. Request both roughness and metallic for `metallic_roughness.png`: G roughness, B metallic, unused R 255 (not baked AO). A single requested scalar stays separate. |
+| `unreal` | Separate maps, DirectX −Y normal. Do not flip green again on import. |
+| `unity` | Custom Shader Graph inputs, +Y normal, separate `smoothness.png` (1 − roughness), not an HDRP mask map. |
+
+These are texture conventions, not complete scene files. Albedo excludes lighting and AO. Surface PNGs are 8-bit except 16-bit height. For glass and acrylic read `ior`, `transmission` and `thickness_mm` from effective fields and use a compatible shader. Transmission is not opacity. Missing maps return `E_CHANNEL` before writing: no fabricated opacity, emission, specular, coat weight/roughness/normal, subsurface, thickness, transmission or ID textures. Separate AO, sheen and signed anisotropy direction/strength are cloth outputs, not generic surface channels. Cloth keeps its square size limits and `--profile standard|layered`; it does not take these surface options.
+
 ## Connect the maps
 
 Use `manifest.json` to find the files, color spaces and physical repeats. A larger pixel size resolves more detail; it does not enlarge the pattern.
 
 - Decode `albedo.png` as sRGB. Treat the other maps as linear data. Surface masks (for example `grain`, `brush`, `veins` and `micrograin`) are for editing, not another multiplier on the finished material.
-- Use the tangent-space OpenGL +Y normal, or drive displacement from the 16-bit height. Using both at full strength doubles the relief. Height in millimetres is the normalized sample times `height_scale_mm`.
+- Use the tangent-space OpenGL +Y normal (−Y for Unreal), or drive displacement from the 16-bit height. Using both at full strength doubles the relief. Height in millimetres is the normalized sample times `height_scale_mm`.
 - For woven cloth, `axis.png` encodes signed anisotropy. Decode `(255 * sample - 128) / 127` after filtering. Magnitude gives strength; positive follows warp (V), negative follows weft (U).
 - With `--profile layered`, multiply linear albedo by the field and fiber gains. Each gain is `1 + (byte - 128) / 255`, where byte 128 is neutral. When one UV unit spans one weave tile, sample each layer at `UV * tile_mm / repeat_mm` with repeat wrapping. The field spans multiple weave tiles.
 

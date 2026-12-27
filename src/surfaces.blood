@@ -20,6 +20,7 @@ priv struct SurfacePlan {
     finish: f64, pixels: u64, baked: bool, revision: str,
     tile_mm: f64, height_scale_mm: f64, fields: Vec<SurfaceField>,
     material_layers: Vec<MaterialLayer>, layers: Vec<Layer>,
+    @std.Json(omit_empty) delivery: Option<Delivery> = .None,
     @std.Json(omit_empty) scope: str = ""
 }
 
@@ -377,7 +378,7 @@ priv fn material_layer(r: FinishRecipe, id: str, mask: str, invert: bool, primar
 }
 
 priv fn surface_plan(r: FinishRecipe, source: str, n: u64, baked: bool) -> SurfacePlan fails { Invalid } {
-    if n < 128 || n > 2048 { fail size_error(n,128,2048,"recipe","","expected 128..2048 pixels",[]) }
+    if n < 128 || n > 8192 { fail size_error(n,128,8192,"recipe","","expected 128..8192 pixels",[]) }
     let mask = "${r.detail}.png"
     let mm = r.tile_mm
     let metal = r.family == "painted_metal"
@@ -447,72 +448,13 @@ priv fn substrate_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
 
 // Four subpixel samples, in linear light and millimetres. Normals are a
 // second pass over the quantized height plane, never an independent texture.
-priv fn surface_rows(r: FinishRecipe, n: u64) -> Vec<Vec<u8>> {
-    let mask = std.bytes.Bytes.with_capacity(n*(n+1))
-    let grain = std.bytes.Bytes.new()
-    let extra = std.bytes.Bytes.new()
-    let rgb = std.bytes.Bytes.with_capacity(n*(3*n+1))
-    let rough = std.bytes.Bytes.with_capacity(n*(n+1))
-    let metallic = std.bytes.Bytes.with_capacity(n*(n+1))
-    let disp = std.bytes.Bytes.with_capacity(n*(2*n+1))
-    let heights: Vec<u16> = Vec.with_capacity(n*n)
-    for y in 0..n {
-        mask.push_byte(0)
-        if r.micrograin > 0.0 { grain.push_byte(0) }
-        if !r.extra.is_empty() { extra.push_byte(0) }
-        rgb.push_byte(0)
-        rough.push_byte(0)
-        metallic.push_byte(0)
-        disp.push_byte(0)
-        for x in 0..n {
-            let total = SurfacePoint { mask: 0.0, dye: Color { r: 0.0, g: 0.0, b: 0.0 }, roughness: 0.0, metallic: 0.0, height_mm: 0.0 }
-            for i in 0..4 {
-                let u = (x.to_f64()+0.25+0.5*(i%2).to_f64())/n.to_f64()
-                let v = (y.to_f64()+0.25+0.5*(i/2).to_f64())/n.to_f64()
-                let p = sample_surface(r,u,v)
-                total.mask += p.mask
-                total.grain_mask += p.grain_mask
-                total.extra_mask += p.extra_mask
-                total.dye.r += p.dye.r
-                total.dye.g += p.dye.g
-                total.dye.b += p.dye.b
-                total.roughness += p.roughness
-                total.metallic += p.metallic
-                total.height_mm += p.height_mm
-            }
-            mask.push_byte(quantize(total.mask*0.25))
-            if r.micrograin > 0.0 { grain.push_byte(quantize(total.grain_mask*0.25)) }
-            if !r.extra.is_empty() { extra.push_byte(quantize(total.extra_mask*0.25)) }
-            rgb.push_byte(srgb(total.dye.r*0.25))
-            rgb.push_byte(srgb(total.dye.g*0.25))
-            rgb.push_byte(srgb(total.dye.b*0.25))
-            rough.push_byte(quantize(total.roughness*0.25))
-            metallic.push_byte(quantize(total.metallic*0.25))
-            let code = (std.f64.clamp(total.height_mm*0.25/r.height_scale_mm,0.0,1.0)*65535.0+0.5).to_u16()
-            disp.push_u16_be(code)
-            heights.push(code)
-        }
-    }
-    let normal = std.bytes.Bytes.with_capacity(n*(3*n+1))
-    let slope = r.height_scale_mm * n.to_f64() / (2.0 * r.tile_mm * 65535.0)
-    for y in 0..n {
-        normal.push_byte(0)
-        for x in 0..n { write_normal(mut normal,heights.view_of(),n,x,y,slope) }
-    }
-    let rows: Vec<Vec<u8>> = [std.bytes.Bytes.into_vec(move mask), std.bytes.Bytes.into_vec(move rgb),
-        std.bytes.Bytes.into_vec(move rough), std.bytes.Bytes.into_vec(move metallic),
-        std.bytes.Bytes.into_vec(move disp), std.bytes.Bytes.into_vec(move normal)]
-    if r.micrograin > 0.0 { rows.push(std.bytes.Bytes.into_vec(move grain)) }
-    if !r.extra.is_empty() { rows.push(std.bytes.Bytes.into_vec(move extra)) }
-    rows
-}
-
 // Rebuild the expected inventory before reading any paths from a saved plan.
 priv fn surface_quality(dir: str, plan: SurfacePlan, rows: Vec<Vec<u8>>) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
     for i in 0..plan.layers.len() {
         let layer = plan.layers[i]
-        let stride = rows[i].len()/plan.pixels
-        let actual = native_rows(std.path.join(dir,layer.file),layer,stride)?
+        let height = output_height(plan)
+        let stride = rows[i].len()/height
+        let actual = read_rows(std.path.join(dir,layer.file),layer,stride,height)?
         for j in 0..actual.len() {
             if actual[j] != rows[i][j] { fail png_error(layer.file,"surface samples differ from recipe") }
         }
@@ -529,10 +471,16 @@ priv fn surface_command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Inva
         let source = source_text(std.path.join(dir,"source.fiber"))?
         let r = finish_recipe(source)?
         let plan = surface_plan(r,source,saved.pixels,true)?
+        let native = plan.layers.clone()
+        if saved.delivery is .Some(out) {
+            native = select_maps(mut plan,out)?
+            if std.json.encode(plan) != raw { fail bad_manifest(dir) }
+        }
         // Pre-layout and pre-wear plans must match the exact earlier inventory.
         if std.json.encode(plan) != raw && (r.kind is .Wood || r.kind is .Ceramic || r.kind is .Coated || r.family == "abs") {
             r = resolve_finish(source,false)?
             plan = surface_plan(r,source,saved.pixels,true)?
+            native = plan.layers.clone()
         }
         // Earlier six-map bakes predate channel metadata and grain defaults.
         // Reconstruct that exact pair of files, never trust saved layer paths.
@@ -554,7 +502,7 @@ priv fn surface_command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Inva
             if std.json.encode(plan) != raw { fail bad_manifest(dir) }
         }
         if source_text(std.path.join(dir,"recipe.fiber"))? != full { fail bad_manifest(dir) }
-        return surface_quality(dir,plan,surface_rows(r,plan.pixels))?
+        return surface_quality(dir,plan,export_rows(r,plan,native)?)?
     }
     if args[0] == "edit" {
         let request = edit_request(args)?
@@ -563,15 +511,20 @@ priv fn surface_command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Inva
     }
     let render = args[0] == "bake"
     let required: u64 = if render { 3 } else { 2 }
-    if (!render && args[0] != "check") || args.len() < required || args.len() > required+1 { fail usage(args) }
-    let n: u64 = if args.len() == required { 512 } else { integer("SIZE",args[required])? }
+    if (!render && args[0] != "check") || args.len() < required { fail usage(args) }
+    for i in 1..required {
+        if args[i].is_empty() || args[i].starts_with("--") { fail usage(args) }
+    }
+    let out = delivery(args,required)?
     let source = source_text(args[1])?
-    surface_output(source, n, render, if render { args[2] } else { "" })?
+    surface_output(source, out, render, if render { args[2] } else { "" })?
 }
 
-priv fn surface_output(source: str, n: u64, render: bool, dir: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+priv fn surface_output(source: str, out: Delivery, render: bool, dir: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
     let r = finish_recipe(source)?
+    let n = out.width
     let plan = surface_plan(r,source,n,render)?
+    let native = select_maps(mut plan,out)?
     // Source spans are for editing, not part of the saved map contract.
     if !render {
         plan.scope = "recipe"
@@ -587,10 +540,10 @@ priv fn surface_output(source: str, n: u64, render: bool, dir: str) -> str needs
     let json = std.json.encode(plan)
     if render {
         std.sys.Fs.create_dir(dir)?
-        let rows = surface_rows(r,n)
+        let rows = export_rows(r,plan,native)?
         for i in 0..plan.layers.len() {
             let layer = plan.layers[i]
-            png(std.path.join(dir,layer.file),n,layer.bits.to_u8(),layer.file == "albedo.png" || layer.file == "normal.png",rows[i].view_of())?
+            image_png(std.path.join(dir,layer.file),n,out.height,layer.bits.to_u8(),rows[i].len() == out.height*(1+3*n),rows[i].view_of())?
         }
         let quality = surface_quality(dir,plan,rows)?
         save_recipe(dir,source,r.full)?
