@@ -59,6 +59,7 @@ priv struct MaterialField {
 }
 
 priv fn surface_rule(f: SurfaceField) -> str {
+    if f.kind == "png" { return "Use inputs/name.png (${f.unit}, exact output size) relative to the recipe or generate working directory; none disables it. input_mask mixes from the base at black to procedural at white." }
     let rule = match f.id {
         "mask_locked" => "Unlock before editing fields that change mask placement.",
         "seed" => "Unsigned 64-bit integer for deterministic placement.",
@@ -303,7 +304,7 @@ priv fn generate(args: Vec<str>, params: Vec<Parameter>) -> str needs { std.sys.
         i += 2
     }
     let source = direct_source(info, settings)?
-    if !cloth { return surface_output(source, delivery(output,0)?, true, args[2])? }
+    if !cloth { return surface_output(source, delivery(output,0)?, true, args[2],"")? }
     let doc = document("", source, params)?
     if !variations.is_empty() {
         let opts = variation_options(variations, params, n)?

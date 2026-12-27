@@ -1,7 +1,7 @@
 namespace fiber
 
 // Keep only requested planes. Normals need quantized relief, not a height PNG.
-priv fn export_rows(r: FinishRecipe, plan: SurfacePlan, native: Vec<Layer>) -> Vec<Vec<u8>> fails { Invalid } {
+priv fn export_rows(r: FinishRecipe, plan: SurfacePlan, native: Vec<Layer>, inputs: TextureInputs) -> Vec<Vec<u8>> fails { Invalid } {
     let n = plan.pixels
     let h = output_height(plan)
     let files: Vec<str> = []
@@ -47,6 +47,7 @@ priv fn export_rows(r: FinishRecipe, plan: SurfacePlan, native: Vec<Layer>) -> V
                 total.metallic += p.metallic
                 total.height_mm += p.height_mm
             }
+            if !plan.inputs.is_empty() { apply_textures(mut total,inputs,r,y*n+x) }
             if want_mask { mask.push_byte(quantize(total.mask*0.25)) }
             if want_rgb { rgb.push_byte(srgb(total.dye.r*0.25)); rgb.push_byte(srgb(total.dye.g*0.25)); rgb.push_byte(srgb(total.dye.b*0.25)) }
             if want_rough { rough.push_byte(quantize(total.roughness*0.25)) }

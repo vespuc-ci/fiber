@@ -207,6 +207,64 @@ micrograin_depth_mm = 0.012
 
 Use `--scope variant --variant twill` with `edit` to target just that member. A value may come from a shared header, palette or preset. Don't overwrite the origin to change one variant. Keep relative references valid when saving `source`; use `expand` for a standalone recipe.
 
+## Use an existing texture
+
+To wear just part of a painted panel, put `inputs/panel.png` and
+`inputs/wear.png` next to `panel.fiber` in an `inputs/` subdirectory.
+For two 256 × 128 images, use this recipe:
+
+```ini
+family = painted_metal
+tile_mm = 100
+input_albedo = inputs/panel.png
+input_mask = inputs/wear.png
+```
+
+```sh
+./out/csfiber surface check panel.fiber 256x128
+./out/csfiber surface bake panel.fiber out/panel 256x128
+./out/csfiber surface quality out/panel
+./out/csfiber surface bake out/panel/recipe.fiber out/replay 256x128
+```
+
+Black keeps the original albedo. White uses the full procedural material,
+including its paint color and scratches. Gray blends by coverage in linear
+light. The uncovered base uses the supplied color and height (otherwise the
+recipe color and zero height), roughness 0.5 and metallic 0. Generated masks
+also follow coverage. Normals can change one pixel across a relief boundary.
+
+For `material_layers` with `invert: true`, subtract the exported mask from
+the referenced `coverage` image (`input_mask`), or from 1 if absent. The
+mask already includes coverage. For example, paint occupies coverage minus
+scratches, and a tiled substrate occupies coverage minus joints. Selecting
+channels without that mask drops the coverage reference and its inversion.
+
+| Optional field | Non-interlaced PNG, no alpha | Meaning |
+| --- | --- | --- |
+| `input_albedo` | RGB, 8 bits per channel | sRGB base color |
+| `input_mask` | Grayscale, 8 bits | Linear procedural coverage, 0–255 |
+| `input_height` | Grayscale, 16 bits | Linear elevation, black = 0 mm, white = `height_scale_mm` from `surface check` |
+
+Without a mask, supplied planes replace just those procedural maps. For a
+normal from a scan, set `input_height = inputs/scan.png`, omit the mask and
+select `--channels normal`. Fiber takes wrapped differences of the final
+height using `tile_mm` on both axes. Rows run from top to bottom; native
+normals use tangent +Y up. Each image covers one square physical repeat even
+at rectangular resolution. Match the requested pixel dimensions exactly;
+Fiber does not resize, flip or repair seams. Export without ICC or EXIF
+metadata. Untagged samples use the color space in the table; conflicting
+gamma or sRGB tags are rejected.
+
+Use `inputs/name.png` relative to the recipe (working directory for
+`generate --set`). Use a plain `inputs/` directory and regular files, not
+symlinks. Keep both the directory and files stable throughout the command.
+Start the name with a lowercase letter; use up to 48
+lowercase letters, digits, hyphens or underscores. Set `none` to disable an
+input. Run `surface check` at the intended size after editing. The revision
+identifies recipe text; `inputs` lists each file and its SHA-256 separately.
+Move the entire bake, including its byte-for-byte `inputs/` copies, to replay
+or run `surface quality` without the originals. Use a new output directory.
+
 ## Export surface channels
 
 ```sh

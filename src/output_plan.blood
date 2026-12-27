@@ -53,7 +53,13 @@ priv fn select_maps(mut plan: SurfacePlan, out: Delivery) -> Vec<Layer> fails { 
     plan.layers = selected.clone()
     target_layers(mut plan,out.target)?
     for layer in mut plan.material_layers {
-        if !out.channels.is_empty() && !out.channels.contains(layer.mask.replace(".png","")) { layer.mask = "" }
+        if !out.channels.is_empty() && !out.channels.contains(layer.mask.replace(".png","")) {
+            layer.mask = ""
+            if !layer.coverage.is_empty() {
+                layer.invert = false
+                layer.coverage = ""
+            }
+        }
     }
     plan.delivery = .Some(out.clone())
     plan.schema = "fiber/surface/2"
