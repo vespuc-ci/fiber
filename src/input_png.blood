@@ -1,0 +1,114 @@
+namespace fiber
+
+priv fn paeth(left: i64, up: i64, corner: i64) -> i64 {
+    let p = left + up - corner
+    let a = std.i64.abs(p - left)
+    let b = std.i64.abs(p - up)
+    let c = std.i64.abs(p - corner)
+    if a <= b && a <= c { left } else if b <= c { up } else { corner }
+}
+
+// Compact the scanlines in place. PNG predicts bytes, even for 16-bit samples.
+priv fn unpack_texture(move rows: Vec<u8>, stride: u64, step: u64, height: u64) -> Vec<u8> {
+    for y in 0..height {
+        let start = y * stride
+        let filter = rows[start + y]
+        if filter > 4 { return [] }
+        for x in 0..stride {
+            let i = start + x
+            let left: i64 = if x >= step { rows[i-step].to_i64() } else { 0 }
+            let up: i64 = if y > 0 { rows[i-stride].to_i64() } else { 0 }
+            let prediction = match filter {
+                0 => 0,
+                1 => left,
+                2 => up,
+                3 => (left + up) / 2,
+                _ => paeth(left, up, if y > 0 && x >= step { rows[i-stride-step].to_i64() } else { 0 })
+            }
+            rows[i] = ((rows[i+y+1].to_i64() + prediction) % 256).to_u8()
+        }
+    }
+    rows.truncate(stride * height)
+    rows
+}
+
+priv fn texture_metadata(tag: str, body: [u8], rgb: bool) -> bool {
+    match tag {
+        "sRGB" => rgb && body.len() == 1 && body[0] <= 3,
+        "gAMA" => body.len() == 4 && std.bytes.load_u32_be(body,0) == (if rgb { 45455 } else { 100000 }),
+        "cHRM" => {
+            if body.len() != 32 { return false }
+            let srgb: Vec<u32> = [31270,32900,64000,33000,30000,60000,15000,6000]
+            for i in 0..8 {
+                if std.bytes.load_u32_be(body,4*i) != srgb[i] { return false }
+            }
+            true
+        },
+        "PLTE" => rgb && body.len() > 0 && body.len() <= 768 && body.len() % 3 == 0,
+        _ => false
+    }
+}
+
+priv fn texture_error(source: (str,str), repair: str, rule: str) -> Invalid {
+    problem("E_PNG", source, rule, [repair.clone()])
+}
+
+priv fn texture_pixels(data: [u8], width: u64, height: u64, field: str, path: str) -> Vec<u8> fails { Invalid } {
+    let rgb = field == "input_albedo"
+    let wide = field == "input_height"
+    let format = if rgb { "RGB8 sRGB" } else if wide { "gray16 linear" } else { "gray8 linear" }
+    let repair = "export a top-left ${width}x${height} non-interlaced $format PNG without alpha, ICC or EXIF"
+    let source = (field.clone(),path.clone())
+    if data.len() < 57 || std.bytes.load_u32_be(data,0) != 0x89504e47 || std.bytes.load_u32_be(data,4) != 0x0d0a1a0a ||
+        std.bytes.load_u32_be(data,8) != 13 || std.bytes.load_u32_be(data,12) != 0x49484452 ||
+        std.hash.crc32(data[12..29]) != std.bytes.load_u32_be(data,29) { fail texture_error(source,repair,"invalid PNG header or checksum") }
+    if width == 0 || height == 0 || width > 8192 || height > 8192 ||
+        std.bytes.load_u32_be(data,16).to_u64() != width || std.bytes.load_u32_be(data,20).to_u64() != height ||
+        data[24] != (if wide { 16 } else { 8 }) || data[25] != (if rgb { 2 } else { 0 }) ||
+        data[26] != 0 || data[27] != 0 || data[28] != 0 { fail texture_error(source,repair,"expected ${width}x${height} non-interlaced $format PNG") }
+
+    let stream = std.bytes.Bytes.new()
+    let seen: Set<str> = Set.new()
+    let started = false
+    let ended = false
+    let at: u64 = 33
+    loop {
+        if at + 12 > data.len() { fail texture_error(source,repair,"truncated PNG or missing IEND") }
+        let size = std.bytes.load_u32_be(data,at).to_u64()
+        let end = at + 8 + size
+        if size > 0x7fffffff || end + 4 > data.len() || std.hash.crc32(data[at+4..end]) != std.bytes.load_u32_be(data,end) {
+            fail texture_error(source,repair,"invalid PNG chunk length or checksum")
+        }
+        let tag = std.bytes.to_str_ascii(data[at+4..at+8]) ?? ""
+        let body = data[at+8..end]
+        at = end + 4
+        if tag == "IDAT" {
+            if ended { fail texture_error(source,repair,"PNG IDAT chunks must be consecutive") }
+            started = true
+            stream.push_bytes(body)
+            continue
+        }
+        if tag == "IEND" {
+            if !started || size != 0 || at != data.len() { fail texture_error(source,repair,"missing IDAT or invalid PNG end") }
+            break
+        }
+        ended = started
+        match tag {
+            "tEXt" | "zTXt" | "iTXt" | "tIME" | "pHYs" | "bKGD" | "sBIT" => {},
+            _ => {
+                if started || seen.contains(tag) || seen.contains("PLTE") || !texture_metadata(tag,body,rgb) {
+                    fail texture_error(source,repair,"unsupported or misplaced PNG chunk $tag for $format")
+                }
+                let _ = seen.insert(tag.clone())
+            }
+        }
+    }
+    let step: u64 = if rgb { 3 } else if wide { 2 } else { 1 }
+    let stride = width * step
+    let expected = (stride + 1) * height
+    let rows = std.compress.deflate.inflate_zlib(stream.view_of(), std.compress.deflate.Options { max_out: expected, size_hint: expected }) ?? []
+    if rows.len() != expected { fail texture_error(source,repair,"invalid compressed PNG stream or wrong row count") }
+    let pixels = unpack_texture(move rows,stride,step,height)
+    if pixels.is_empty() { fail texture_error(source,repair,"invalid PNG scanline filter") }
+    pixels
+}

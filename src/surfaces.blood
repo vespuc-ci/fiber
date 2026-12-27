@@ -11,7 +11,8 @@ priv struct SurfaceField {
 
 @derive(std.Json)
 priv struct MaterialLayer {
-    id: str, mask: str, invert: bool, locked: bool, channels: Vec<str>, field: str, fields: Vec<str>
+    id: str, mask: str, invert: bool, locked: bool, channels: Vec<str>, field: str, fields: Vec<str>,
+    @std.Json(omit_empty) coverage: str = ""
 }
 
 @derive(std.Json)
@@ -20,6 +21,7 @@ priv struct SurfacePlan {
     finish: f64, pixels: u64, baked: bool, revision: str,
     tile_mm: f64, height_scale_mm: f64, fields: Vec<SurfaceField>,
     material_layers: Vec<MaterialLayer>, layers: Vec<Layer>,
+    @std.Json(omit_empty) inputs: Vec<TextureRef> = [],
     @std.Json(omit_empty) delivery: Option<Delivery> = .None,
     @std.Json(omit_empty) scope: str = ""
 }
@@ -232,6 +234,7 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
     if extensions && (kind is .Ceramic || kind is .Wood) {
         for f in layout_fields() { fields.push(f.clone()) }
     }
+    for f in texture_fields() { fields.push(f.clone()) }
     let allowed: Vec<str> = ["family"]
     for f in fields { allowed.push(f.id.clone()) }
     for key in parsed.values.keys_view() {
@@ -279,6 +282,11 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
                 Invalid { .. } => fail problem("E_COLOR", (f.id.clone(),raw), "expected six sRGB hex digits", [f.default_value.clone()])
             }
             if f.id == "color" { base = dye } else if f.id == "joint_color" { joint_color = dye }
+        } else if f.kind == "png" {
+            if raw != "none" && !texture_path(raw) {
+                fail problem("E_INPUT", (f.id.clone(),raw), "use inputs/name.png; start with a lowercase letter, up to 48 lowercase letters, digits, - or _", ["inputs/map.png", "none"])
+            }
+            if raw == "none" { f.effective = raw; continue }
         } else if !f.choices.contains(raw) {
             fail problem("E_VALUE", (f.id.clone(),raw), "choose one of the listed values", f.choices.clone())
         } else if f.id == "mask_locked" { locked = raw == "true" }
@@ -363,7 +371,7 @@ priv fn material_layer(r: FinishRecipe, id: str, mask: str, invert: bool, primar
     let fields: Vec<str> = []
     let channels: Vec<str> = []
     for f in r.fields {
-        if f.channels.is_empty() { continue }
+        if f.channels.is_empty() || (f.kind == "png" && f.effective == "none") { continue }
         let belongs = if placement_field(f.id) { id == "joint" }
             else if f.id.starts_with("scratch_") { id == "scratches" }
             else if f.id == "rust" || f.id == "rust_seed" { id == "rust" }
@@ -408,8 +416,14 @@ priv fn surface_plan(r: FinishRecipe, source: str, n: u64, baked: bool) -> Surfa
         stack.push(material_layer(r,r.extra,file,false,primary))
         maps.push(Layer { role: "mask", file, purpose: "coverage", pixels: n, repeat_mm: mm, compose: "authoring_only" })
     }
+    // Expose optional inputs in discovery without changing input-free manifests.
+    let fields: Vec<SurfaceField> = []
+    for f in r.fields {
+        if stack[1].invert && f.id == "input_mask" && f.effective != "none" { stack[1].coverage = f.effective.clone() }
+        if !baked || f.kind != "png" || f.effective != "none" { fields.push(f.clone()) }
+    }
     SurfacePlan { version: VERSION, family: r.family.clone(), seed: "${r.seed}", finish: r.amount, tile_mm: mm,
-        height_scale_mm: r.height_scale_mm, fields: r.fields.clone(), pixels: n, baked, revision: surface_revision(source)?, material_layers: stack, layers: maps }
+        height_scale_mm: r.height_scale_mm, fields, pixels: n, baked, revision: surface_revision(source)?, material_layers: stack, layers: maps }
 }
 
 priv struct SurfacePoint { mask: f64, dye: Color, roughness: f64, metallic: f64, height_mm: f64, grain_mask: f64 = 0.0, extra_mask: f64 = 0.0 }
@@ -474,6 +488,15 @@ priv fn surface_command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Inva
         let native = plan.layers.clone()
         if saved.delivery is .Some(out) {
             native = select_maps(mut plan,out)?
+        }
+        let inputs = load_textures(mut plan,dir)?
+        for i in 0..plan.inputs.len() {
+            let ref = plan.inputs[i]
+            if i >= saved.inputs.len() || ref.sha256 != saved.inputs[i].sha256 {
+                fail problem("E_INPUT", (ref.field.clone(),ref.path.clone()), "input differs from the saved bake", ["restore the original PNG or bake into a new directory"])
+            }
+        }
+        if saved.delivery.is_some() || !plan.inputs.is_empty() || !saved.inputs.is_empty() {
             if std.json.encode(plan) != raw { fail bad_manifest(dir) }
         }
         // Pre-layout and pre-wear plans must match the exact earlier inventory.
@@ -490,6 +513,7 @@ priv fn surface_command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Inva
             full = "family = ${r.family}\n"
             plan.fields.clear()
             for f in r.fields {
+                if f.kind == "png" { continue }
                 if f.id.starts_with("micrograin") {
                     if r.local.contains(f.id) { fail bad_manifest(dir) }
                     continue
@@ -502,7 +526,7 @@ priv fn surface_command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Inva
             if std.json.encode(plan) != raw { fail bad_manifest(dir) }
         }
         if source_text(std.path.join(dir,"recipe.fiber"))? != full { fail bad_manifest(dir) }
-        return surface_quality(dir,plan,export_rows(r,plan,native)?)?
+        return surface_quality(dir,plan,export_rows(r,plan,native,inputs)?)?
     }
     if args[0] == "edit" {
         let request = edit_request(args)?
@@ -517,14 +541,15 @@ priv fn surface_command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Inva
     }
     let out = delivery(args,required)?
     let source = source_text(args[1])?
-    surface_output(source, out, render, if render { args[2] } else { "" })?
+    surface_output(source, out, render, if render { args[2] } else { "" },std.path.parent(args[1]) ?? "")?
 }
 
-priv fn surface_output(source: str, out: Delivery, render: bool, dir: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+priv fn surface_output(source: str, out: Delivery, render: bool, dir: str, root: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
     let r = finish_recipe(source)?
     let n = out.width
     let plan = surface_plan(r,source,n,render)?
     let native = select_maps(mut plan,out)?
+    let inputs = load_textures(mut plan,root)?
     // Source spans are for editing, not part of the saved map contract.
     if !render {
         plan.scope = "recipe"
@@ -540,7 +565,8 @@ priv fn surface_output(source: str, out: Delivery, render: bool, dir: str) -> st
     let json = std.json.encode(plan)
     if render {
         std.sys.Fs.create_dir(dir)?
-        let rows = export_rows(r,plan,native)?
+        snapshot_textures(dir,plan.inputs,inputs)?
+        let rows = export_rows(r,plan,native,inputs)?
         for i in 0..plan.layers.len() {
             let layer = plan.layers[i]
             image_png(std.path.join(dir,layer.file),n,out.height,layer.bits.to_u8(),rows[i].len() == out.height*(1+3*n),rows[i].view_of())?

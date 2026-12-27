@@ -1,0 +1,84 @@
+namespace fiber
+
+@derive(std.Json)
+priv struct TextureRef { field: str, path: str, sha256: str }
+
+priv struct TextureInputs {
+    albedo: Vec<u8> = [], mask: Vec<u8> = [], height: Vec<u8> = [],
+    originals: Vec<Vec<u8>> = []
+}
+
+priv fn texture_fields() -> Vec<SurfaceField> {
+    [SurfaceField { id: "input_albedo", kind: "png", unit: "sRGB RGB8", default_value: "none", channels: ["base_color"] },
+     SurfaceField { id: "input_mask", kind: "png", unit: "linear gray8", default_value: "none", changes_mask: true,
+        channels: ["base_color", "roughness", "metallic", "height_mm", "normal", "coverage"] },
+     SurfaceField { id: "input_height", kind: "png", unit: "linear gray16", default_value: "none", channels: ["height_mm", "normal"] }]
+}
+
+// A single portable filename keeps snapshots separate from all output paths.
+priv fn texture_path(path: str) -> bool {
+    path.starts_with("inputs/") && path.ends_with(".png") && slug(path[7..path.len()-4])
+}
+
+priv fn texture_file(path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.sys.Fs.lstat(std.path.parent(path) ?? "")?
+    if !(dir.kind is .Dir) { return [] }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,limit)?
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn load_textures(mut plan: SurfacePlan, root: str) -> TextureInputs needs { std.sys.Fs } fails { Invalid } {
+    let inputs = TextureInputs {}
+    let w = plan.pixels
+    let h = output_height(plan)
+    for f in plan.fields {
+        if f.kind != "png" || f.effective == "none" { continue }
+        let path = f.effective
+        let bytes = texture_file(std.path.join(root,path),w*h*6+65536) ?? []
+        if bytes.is_empty() {
+            fail problem("E_INPUT", (f.id.clone(),path.clone()), "missing, linked, unreadable, empty or oversized input; supply a ${w}x$h ${f.unit} PNG under inputs/ without symlinks", ["none"])
+        }
+        let pixels = texture_pixels(bytes.view_of(),w,h,f.id,path)?
+        let digest: Vec<u8> = []
+        for b in std.crypto.sha256(bytes.view_of()) { digest.push(b) }
+        plan.inputs.push(TextureRef { field: f.id.clone(), path: path.clone(), sha256: std.text.to_hex(digest) })
+        inputs.originals.push(move bytes)
+        if f.id == "input_albedo" { inputs.albedo = move pixels }
+        else if f.id == "input_mask" { inputs.mask = move pixels }
+        else { inputs.height = move pixels }
+    }
+    inputs
+}
+
+priv fn snapshot_textures(dir: str, refs: Vec<TextureRef>, inputs: TextureInputs) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if refs.is_empty() { return }
+    std.sys.Fs.create_dir(std.path.join(dir,"inputs"))?
+    for i in 0..refs.len() { std.sys.Fs.write(std.path.join(dir,refs[i].path),inputs.originals[i])? }
+}
+
+// The raster accumulator holds four subsamples. Input pixels already cover
+// the whole footprint; mix once in linear light before quantizing any plane.
+priv fn apply_textures(mut sum: SurfacePoint, inputs: TextureInputs, r: FinishRecipe, i: u64) {
+    let masked = !inputs.mask.is_empty()
+    let t = if masked { inputs.mask[i].to_f64()/255.0 } else { 0.0 }
+    if t == 1.0 { return }
+    if masked || !inputs.albedo.is_empty() {
+        let c = if inputs.albedo.is_empty() { r.base } else {
+            Color { r: linearize(inputs.albedo[3*i]), g: linearize(inputs.albedo[3*i+1]), b: linearize(inputs.albedo[3*i+2]) }
+        }
+        sum.dye.r = mix(4.0*c.r,sum.dye.r,t)
+        sum.dye.g = mix(4.0*c.g,sum.dye.g,t)
+        sum.dye.b = mix(4.0*c.b,sum.dye.b,t)
+    }
+    if masked || !inputs.height.is_empty() {
+        let z = if inputs.height.is_empty() { 0.0 } else { channel(inputs.height.view_of(),2*i,true)*r.height_scale_mm }
+        sum.height_mm = mix(4.0*z,sum.height_mm,t)
+    }
+    if masked {
+        sum.mask *= t
+        sum.grain_mask *= t
+        sum.extra_mask *= t
+        sum.roughness = mix(2.0,sum.roughness,t)
+        sum.metallic *= t
+    }
+}
