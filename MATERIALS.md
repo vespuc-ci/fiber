@@ -31,6 +31,28 @@ Edit `source.fiber` using `schema` and `edit` for cloth, or `surface check` and 
 
 The variation seed selects the sheen values; the material seed keeps the weave fixed. `--vary` uses the same ranges as `explore` (`schema --json` → `inspection.vary`), but writes final maps for 1–24 members. Each member has a standalone `recipe.fiber`. Edit a named variant in the collection's `source.fiber` to keep its siblings unchanged.
 
+## Upholstery, housings, grips and composite panels
+
+Each name is a complete recipe. `describe NAME --json` lists the effective settings for a 100 mm tile. Use `--set` to change them or start a file with `family = NAME`.
+
+| Starting materials | Structure mask | Finish control |
+|---|---|---|
+| `full_grain`, `suede`, `synthetic_leather` | `pores.png` | `dressing` |
+| `abs`, `acrylic`, `polypropylene` | `mold.png`, plus `micrograin.png` when enabled | `gloss` |
+| `rubber`, `silicone`, `foam` | `cells.png` | `sheen` |
+| `carbon_fiber`, `fiberglass` | `weave.png` | `resin` |
+
+```sh
+./out/csfiber generate full_grain "$work/seat" 512 --set color=673728
+./out/csfiber generate abs "$work/case" 512 --set finish=soft-touch
+./out/csfiber generate foam "$work/pad" 512 --set porosity=0.35 --set relief_mm=0.4
+./out/csfiber generate carbon_fiber "$work/panel-carbon" 512 --set resin=0.85
+```
+
+Higher finish values lower roughness without relocating the pattern. On plastics, `finish=soft-touch` sets `gloss=0.15`; it describes appearance, not elasticity. On composite panels, `resin` controls surface roughness over the weave, not a separate refractive coat. A layered shader needs its own coat thickness and index of refraction.
+
+For `acrylic`, the PNGs describe the surface only: base color, roughness, metallic, height, normal and authoring masks. Read `transmission` (shader weight), `ior` (dimensionless) and `thickness_mm` (sheet thickness, not relief) from `recipe.fiber` or `manifest.json` → `fields[].effective`. Apply them in a transmission-capable shader with suitable geometry. The maps do not implement refraction, volume absorption or transparency; changing these constants alone leaves every PNG intact.
+
 ## Wood, bare metal and stone
 
 Each name below is a complete starting recipe: use `family = oak` in a file or `generate oak` directly. Try the settings on a fresh bake, then edit its `source.fiber`. Spacings are approximate: whole passes, rings or cells must fit the repeating tile.
