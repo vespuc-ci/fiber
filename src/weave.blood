@@ -220,6 +220,13 @@ priv fn field(key: u64, x: f64, y: f64, cells: u64) -> f64 {
 }
 
 priv fn surface(r: Recipe, x: f64, y: f64, pitch_px: f64) -> Surface {
+    if r.construction == "knit" { return knit_surface(r, x, y, pitch_px) }
+    let ground = woven_surface(r, x, y, pitch_px)
+    if r.pile_height > 0.0 { return pile_surface(r, ground, x, y, pitch_px) }
+    ground
+}
+
+priv fn woven_surface(r: Recipe, x: f64, y: f64, pitch_px: f64) -> Surface {
     let ratio = r.horizontal.count.to_f64() / r.threads.to_f64()
     let row = y * ratio
     let a = strand(r, true, x, row, pitch_px)

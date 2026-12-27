@@ -1,0 +1,90 @@
+namespace fiber
+
+priv fn knit_settings() -> str {
+    return "construction=knit\nthreads=24\nweft_threads=30\ndiameter_mm=1.30\nwarp=894538\nweft=844134\nvariation=0.76\nwidth_variation=0.44\ndrift=0.38\nfuzz=0.88\nfiber_density=0.78\nfiber_width_mm=0.11\nfiber_length_mm=1.8\nfiber_alignment=0.62\nweft_plies=3\nweft_turns=32\nyarn_tone=0.48\nfiber_tone=0.72\nsheen=0.38\nanisotropy=0.52\ncompression=0.22"
+}
+
+// One continuous course yarn. From a needle crown to the next sinker
+// midpoint, run goes from 0 to 1; the opposite half runs in reverse.
+@derive(Copy)
+priv struct KnitHit { h: f64, u: f64, run: f64, axis: f64, row: u64 }
+
+// A turn is a quarter ellipse in physical space. Project its tangent
+// onto the signed warp/weft axis, not a full angular direction map.
+priv fn knit_turn(x: f64, y: f64, ratio: f64, radius: f64, row: u64, head: bool) -> KnitHit {
+    let span = if head { 0.64 } else { 0.78 }
+    let dist = std.f64.sqrt(x*x+y*y)
+    let u = (dist-span)/radius
+    let f = y/std.f64.maximum(0.00001,x+y)
+    let run = if head { 0.24*(1.0-f) } else { 0.72+0.28*f }
+    let axis = (x*x-y*y*ratio*ratio)/std.f64.maximum(0.00001,x*x+y*y*ratio*ratio)
+    let lift = if head { 0.64-0.21*smooth(f) } else { 0.68-0.39*smooth(f) }
+    KnitHit { h: lift*std.f64.sqrt(std.f64.maximum(0.0,1.0-u*u)), u: if head { u } else { -u }, run, axis, row }
+}
+
+priv fn knit_surface(r: Recipe, x: f64, y: f64, pitch_px: f64) -> Surface {
+    // Two leg pitches per wale and two pick pitches per course. Wrap
+    // before indexing so each turn continues across either tile cut.
+    let ratio = r.horizontal.count.to_f64()/r.threads.to_f64()
+    let col = 0.5*x
+    let course = 0.5*y*ratio
+    let i = std.f64.floor(col).to_u64()
+    let rows = r.horizontal.count/2
+    let j = std.f64.floor(course).to_u64()%rows
+    let side = 2.0*frac(col)-1.0
+    let a = std.f64.abs(side)
+    let t = frac(course)
+    let radius = std.f64.minimum(0.48,0.51*r.diameter_mm*r.threads.to_f64()/r.tile_mm)
+    let key = yarn_key(r,false,j)
+    let bow = 4.0*t*(1.0-t)
+    let lean = r.variation*r.drift*0.12*jitter(key,i)
+    let center = 0.64-0.42*smooth(t)+lean*bow*bow
+    let slope = ratio*bow*(-0.315+4.0*lean*(1.0-2.0*t))
+    let width = radius*(1.0+0.16*r.variation*r.width_variation*bow*jitter(key ^ 931,i))
+    let d = (a-center)/(width*std.f64.sqrt(1.0+slope*slope))
+    let lift = 0.64+0.04*smooth(t)+(0.10+0.16*r.crimp)*bow
+    let hit = KnitHit { h: lift*std.f64.sqrt(std.f64.maximum(0.0,1.0-d*d)), u: d,
+        run: 0.24+0.48*t, axis: (1.0-slope*slope)/(1.0+slope*slope), row: j }
+    // A leg comes forward through the preceding sinker, then passes
+    // over the following crown. Only shade the upper envelope.
+    if t < 0.64 {
+        let tail = knit_turn(1.0-a,2.0*t,ratio,radius,(j+rows-1)%rows,false)
+        if tail.h > hit.h { hit = tail }
+    }
+    if t > 0.44 {
+        let head = knit_turn(a,2.0*(1.0-t),ratio,radius,(j+1)%rows,true)
+        if head.h > hit.h { hit = head }
+    }
+    let backing = r.weft[j%r.weft.len()]
+    if hit.h == 0.0 { return Surface { h: 0.0, response: 0.0, dye: backing, axis: 0.0, grain: 0.0, micro: 0.0 } }
+
+    let sign = if side < 0.0 { -1.0 } else { 1.0 }
+    let path = (2.0*i.to_f64()+1.0+sign*hit.run)/r.threads.to_f64()
+    let yarn = yarn_key(r,false,hit.row)
+    let spec = r.horizontal
+    let span = r.tile_mm*(2.23+2.0/ratio)
+    let pixels = 2.0*radius*pitch_px
+    let axial = span*pitch_px*r.threads.to_f64()/r.tile_mm/std.f64.maximum(1.0,std.f64.abs(spec.turns))
+    let phase = 0.32*hit.u+path*spec.turns+0.5*jitter(yarn,219)
+    let ply = gain(std.f64.minimum(pixels,axial)/spec.plies)*r.twist
+    let ridge = if spec.plies > 1.0 || spec.turns != 0.0 { ply*std.f64.cos(6.283185307179586*spec.plies*phase) } else { 0.0 }
+    let along = path*r.threads.to_f64()
+    let hair = gain(pixels/5.0)*bands(yarn ^ 453,(hit.u+2.0)*2.5,along*4.0,r.threads*4)
+    let tuft = if r.fiber_density > 0.0 {
+        bundles(r,yarn,phase,path,span,2.0*spec.diameter,std.f64.minimum(2.0*pixels,axial))
+    } else { 0.0 }
+    let grain = r.variation*r.fuzz*hair+tuft+0.24*ridge
+    let h = hit.h+std.f64.minimum(hit.h,1.0-hit.h)*(0.22*grain+0.13*ridge)
+    let cover = smooth(std.f64.minimum(1.0,5.0*hit.h))
+    let axis = hit.axis*cover*(1.0-0.42*r.fiber_density*(1.0-r.fiber_alignment))
+    let tone = 1.0+0.28*r.yarn_tone*r.variation*noise(yarn ^ 791,along,r.threads)+0.34*r.fiber_tone*grain
+    let warp = r.warp[std.f64.floor(x).to_u64()%r.warp.len()]
+    let weft = r.weft[hit.row%r.weft.len()]
+    let vertical = 0.5+0.5*hit.axis
+    let ink = print_coverage(r,x,y,pitch_px)*cover
+    let red = mix(backing.r,tone*mix(weft.r,warp.r,vertical),cover)
+    let green = mix(backing.g,tone*mix(weft.g,warp.g,vertical),cover)
+    let blue = mix(backing.b,tone*mix(weft.b,warp.b,vertical),cover)
+    Surface { h, response: h, axis, grain: cover*grain, micro: 0.19*cover*r.fiber_tone*grain,
+        dye: Color { r: mix(red,r.ink.r,ink), g: mix(green,r.ink.g,ink), b: mix(blue,r.ink.b,ink) } }
+}

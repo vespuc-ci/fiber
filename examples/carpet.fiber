@@ -1,0 +1,3 @@
+preset = carpet
+construction = loop_pile
+pile_height_mm = 4

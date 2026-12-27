@@ -36,6 +36,16 @@ priv fn plies(key: str) -> Parameter {
 // Linen, unqualified defaults and expansion order share this table.
 priv fn parameters() -> Vec<Parameter> {
     [
+        Parameter { name: "construction", kind: "enum", default_value: "woven", unit: "structure",
+            choices: ["woven", "knit", "velvet", "loop_pile", "cut_pile"],
+            meaning: "Exposed textile structure", affects: ["structure", "axis", "albedo"],
+            rule: "Knit replaces the plain grid: threads/2 wales, weft_threads/2 courses; weft colors must divide courses. Velvet and carpet cover a woven backing. Added yarn loops require woven or knit.", example: "construction = cut_pile" },
+        Parameter { name: "pile_height_mm", kind: "number", default_value: "1", unit: "mm", bounds: [0.01,50.0],
+            meaning: "Standing pile above the backing", affects: ["height_scale_mm", "normal", "ao"],
+            rule: "Active on velvet, loop_pile and cut_pile only. Compression shortens the pile.", example: "pile_height_mm = 4" },
+        Parameter { name: "nap_axis", kind: "enum", default_value: "warp", unit: "direction", choices: ["warp", "weft"],
+            meaning: "Brushed velvet direction", affects: ["axis"],
+            rule: "Velvet only. Warp is positive, weft negative; anisotropy sets strength, not the direction of light travel.", example: "nap_axis = weft" },
         Parameter { name: "weave", kind: "weave", default_value: "plain", unit: "repeat",
             choices: ["plain", "basket", "twill", "herringbone", "satin"],
             meaning: "Warp over weft at each crossing", affects: ["structure", "axis", "albedo"],

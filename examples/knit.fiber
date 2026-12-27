@@ -1,0 +1,2 @@
+preset = knit
+weft_threads = 32
