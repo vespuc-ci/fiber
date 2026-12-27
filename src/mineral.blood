@@ -1,11 +1,8 @@
 namespace fiber
 
-// Round the period, not the sample location. Each octave wraps on the whole
-// slab and gains new lattice sites as the physical area increases.
-priv fn mineral_noise(key: u64, u: f64, v: f64, cells: f64) -> f64 {
-    let n = (cells + 0.5).to_u64()
-    let x = frac(u) * n.to_f64()
-    let y = frac(v) * n.to_f64()
+priv fn slab_field(key: u64, u: f64, v: f64, n: u64) -> f64 {
+    let x = u * n.to_f64()
+    let y = v * n.to_f64()
     let i = x.to_u64()
     let j = y.to_u64()
     let right = (i + 1) % n
@@ -16,53 +13,16 @@ priv fn mineral_noise(key: u64, u: f64, v: f64, cells: f64) -> f64 {
         mix(jitter(key, next + i), jitter(key, next + right), t), smooth(frac(y)))
 }
 
-// A cell owns a possible centre, not the extent of the pore. Look across
-// cell boundaries, wrapping only the identity and not the local distance.
-priv fn mineral_pores(seed: u64, u: f64, v: f64, mm: f64, pockets: f64) -> (f64, f64) {
-    let n = (mm / 1.85 + 0.5).to_u64()
-    let pitch = mm / n.to_f64()
-    let x = (1.0 + u) * n.to_f64()
-    let y = (1.0 + v) * n.to_f64()
-    // The ellipse metric is at least (1 - sqrt(2)*0.3) times squared
-    // distance, so even the largest opening fits inside 1.4 mm.
-    let reach = 1.4 / pitch
-    let mask = 0.0
-    let depth = 0.0
-    for j in (y - reach).to_u64()..=(y + reach).to_u64() {
-        for i in (x - reach).to_u64()..=(x + reach).to_u64() {
-            let id = (j % n) * 16384 + i % n
-            let opening = pockets - jitter(seed ^ 103, id)
-            if opening <= 0.0 { continue }
-            let t = 0.5 + 0.5 * jitter(seed ^ 107, id)
-            let radius = 0.12 + 0.92 * t * t * t * t
-            let dx = (x - i.to_f64() - 0.5 - 0.5 * jitter(seed ^ 109, id)) * pitch
-            let dy = (y - j.to_f64() - 0.5 - 0.5 * jitter(seed ^ 113, id)) * pitch
-            let d2 = dx * dx + dy * dy
-            if d2 > 1.8 * radius * radius { continue }
-            let stretch = 0.30 * jitter(seed ^ 127, id) * (dx * dx - dy * dy)
-            let tilt = 0.60 * jitter(seed ^ 131, id) * dx * dy
-            let bowl = 1.0 - (d2 + stretch + tilt) / (radius * radius)
-            if bowl <= 0.0 { continue }
-            let exposure = smooth(std.f64.minimum(1.0, 3.0 * opening))
-            let pit = smooth(bowl) * exposure
-            let scale = 0.14 + t * (0.42 * t + 0.22 + 0.22 * jitter(seed ^ 167, id))
-            depth = std.f64.maximum(depth, pit * scale)
-            mask = std.f64.maximum(mask, pit * (1.5 - 0.5 * pit))
-        }
-    }
-    (mask, depth)
-}
-
 priv fn mineral_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
     let mm = r.tile_mm
-    let sand = mineral_noise(r.seed ^ 137, u, v, mm / 0.56)
-    let grit = mineral_noise(r.seed ^ 139, u, v, mm / 0.15)
-    let fines = mineral_noise(r.seed ^ 149, u, v, mm / 1.5)
-    let mottling = mineral_noise(r.seed ^ 151, u + sand / mm, v + fines / mm, mm / 4.7)
-    let cloud = mineral_noise(r.seed ^ 157, u + 2.4 * fines / mm, v + 3.2 * mottling / mm, mm / 14.0)
+    let (sand, sand_mm) = micrograin(r.seed ^ 137, u, v, mm / 0.56, 0.012, slab_field)
+    let (grit, grit_mm) = micrograin(r.seed ^ 139, u, v, mm / 0.15, 0.009, slab_field)
+    let fines = surface_field(r.seed ^ 149, u, v, mm / 1.5, slab_field)
+    let mottling = surface_field(r.seed ^ 151, u + sand / mm, v + fines / mm, mm / 4.7, slab_field)
+    let cloud = surface_field(r.seed ^ 157, u + 2.4 * fines / mm, v + 3.2 * mottling / mm, mm / 14.0, slab_field)
     // A common moisture field groups openings; grains break up their rims.
     let pockets = 0.06 - 1.26 * mottling - 0.52 * cloud
-    let (mask, depth) = mineral_pores(r.seed, u + 0.18 * sand / mm, v + (0.17 * fines + 0.09 * grit) / mm, mm, pockets)
+    let (mask, depth) = pore_cells(r.seed, u + 0.18 * sand / mm, v + (0.17 * fines + 0.09 * grit) / mm, mm, pockets)
     let body = 0.11 * cloud + 0.074 * mottling + 0.052 * fines
     let chips = smooth(std.f64.clamp((std.f64.abs(sand + 0.22 * grit) - 0.54) * 4.0, 0.0, 1.0))
     let grain = (0.065 + 0.18 * chips) * sand + 0.13 * grit
@@ -70,7 +30,8 @@ priv fn mineral_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
     let dye = Color { r: std.f64.minimum(1.0, r.base.r * tone), g: std.f64.minimum(1.0, r.base.g * tone),
         b: std.f64.minimum(1.0, r.base.b * tone) }
     let finish = 0.82 - 0.51 * r.amount - 0.38 * body + 0.18 * grain
-    let paste = 1.10 + 0.13 * body + 0.012 * sand + 0.009 * grit + 0.008 * chips
-    SurfacePoint { mask, dye, roughness: mix(finish, 0.93, mask), metallic: 0.0,
+    let paste = 1.10 + 0.13 * body + sand_mm + grit_mm + 0.008 * chips
+    let point = SurfacePoint { mask, dye, roughness: mix(finish, 0.93, mask), metallic: 0.0,
         height_mm: paste - r.pore_depth_mm * depth }
+    grain_finish(r, u, v, point, 0.94)
 }

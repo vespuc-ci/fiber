@@ -1,0 +1,74 @@
+namespace fiber
+
+// Round the period across the physical tile, never the sample position.
+priv fn surface_period(cells: f64) -> u64 {
+    std.num.max(1, (cells + 0.5).to_u64())
+}
+
+// The slab addresses sites by row offset; weave's field keys each row.
+priv fn surface_field(key: u64, u: f64, v: f64, cells: f64, lattice: (u64, f64, f64, u64) -> f64) -> f64 {
+    lattice(key, frac(u), frac(v), surface_period(cells))
+}
+
+// Keep the signed sample for the finish and its displacement in millimetres.
+priv fn micrograin(key: u64, u: f64, v: f64, cells: f64, amplitude_mm: f64,
+    lattice: (u64, f64, f64, u64) -> f64) -> (f64, f64) {
+    let grain = surface_field(key, u, v, cells, lattice)
+    (grain, amplitude_mm * grain)
+}
+
+// Raised grains sit on the remaining paste or paint, not in holes or on
+// exposed steel. Blend before averaging so the exported mask drives both maps.
+priv fn grain_finish(r: FinishRecipe, u: f64, v: f64, point: SurfacePoint, rough: f64) -> SurfacePoint {
+    if r.micrograin == 0.0 { return point }
+    // Break up straight lattice rows, including the cut at the tile edges.
+    // Warp distances are fractions of the grain pitch, not texels.
+    let cells = r.tile_mm / r.micrograin_mm
+    let key = r.micrograin_key
+    let dx = surface_field(key ^ 193, u, v, cells * 0.43, field)
+    let dy = surface_field(key ^ 197, u, v, cells * 0.43, field)
+    let sample = surface_field(key, u + (0.5 + 0.75 * dx) / cells, v + (0.5 + 0.75 * dy) / cells, cells, field)
+    let coverage = smooth(std.f64.clamp(0.5 + sample, 0.0, 1.0)) * r.micrograin * (1.0 - point.mask)
+    let result = point
+    result.grain_mask = coverage
+    result.height_mm += coverage * r.micrograin_depth_mm
+    result.roughness = mix(point.roughness, rough, coverage)
+    result
+}
+
+// A cell owns a possible centre, not the extent of the pore. Look across
+// cell boundaries, wrapping only the identity and not the local distance.
+priv fn pore_cells(seed: u64, u: f64, v: f64, mm: f64, pockets: f64) -> (f64, f64) {
+    let n = surface_period(mm / 1.85)
+    let pitch = mm / n.to_f64()
+    let x = (1.0 + u) * n.to_f64()
+    let y = (1.0 + v) * n.to_f64()
+    // The ellipse metric is at least (1 - sqrt(2)*0.3) times squared
+    // distance, so even the largest opening fits inside 1.4 mm.
+    let reach = 1.4 / pitch
+    let mask = 0.0
+    let depth = 0.0
+    for j in (y - reach).to_u64()..=(y + reach).to_u64() {
+        for i in (x - reach).to_u64()..=(x + reach).to_u64() {
+            let id = (j % n) * 16384 + i % n
+            let opening = pockets - jitter(seed ^ 103, id)
+            if opening <= 0.0 { continue }
+            let t = 0.5 + 0.5 * jitter(seed ^ 107, id)
+            let radius = 0.12 + 0.92 * t * t * t * t
+            let dx = (x - i.to_f64() - 0.5 - 0.5 * jitter(seed ^ 109, id)) * pitch
+            let dy = (y - j.to_f64() - 0.5 - 0.5 * jitter(seed ^ 113, id)) * pitch
+            let d2 = dx * dx + dy * dy
+            if d2 > 1.8 * radius * radius { continue }
+            let stretch = 0.30 * jitter(seed ^ 127, id) * (dx * dx - dy * dy)
+            let tilt = 0.60 * jitter(seed ^ 131, id) * dx * dy
+            let bowl = 1.0 - (d2 + stretch + tilt) / (radius * radius)
+            if bowl <= 0.0 { continue }
+            let exposure = smooth(std.f64.minimum(1.0, 3.0 * opening))
+            let pit = smooth(bowl) * exposure
+            let scale = 0.14 + t * (0.42 * t + 0.22 + 0.22 * jitter(seed ^ 167, id))
+            depth = std.f64.maximum(depth, pit * scale)
+            mask = std.f64.maximum(mask, pit * (1.5 - 0.5 * pit))
+        }
+    }
+    (mask, depth)
+}

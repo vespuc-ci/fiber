@@ -67,8 +67,8 @@ priv fn metal_wear(r: FinishRecipe, u: f64, v: f64) -> f64 {
 }
 
 priv fn metal_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
-    let peel = field(r.seed ^ 7321,frac(u),frac(v),(r.tile_mm*1.6+0.5).to_u64())
-    let grain = field(r.seed ^ 9413,frac(u),frac(v),(r.tile_mm*5.2+0.5).to_u64())
+    let (peel, peel_mm) = micrograin(r.seed ^ 7321, u, v, r.tile_mm * 1.6, 0.006, field)
+    let (grain, grain_mm) = micrograin(r.seed ^ 9413, u, v, r.tile_mm * 5.2, 0.003, field)
     let wear = metal_wear(r,u,v)*(1.0 + 0.16*grain)
     let scuff = std.f64.minimum(1.0,wear/0.64)
     // A 1% gap survives 2x2 averaging and 8-bit rounding. A texel encoded
@@ -82,6 +82,7 @@ priv fn metal_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
     let dye = Color { r: r.base.r*paint + 0.56*bare, g: r.base.g*paint + 0.57*bare, b: r.base.b*paint + 0.58*bare }
     let finish = 0.73 - 0.55*r.amount + 0.034*peel + 0.026*grain + 0.09*scuff
     let roughness = (1.0-steel)*finish + steel*(0.34 + 0.055*grain)
-    let height = 0.12 + 0.006*peel + 0.003*grain - 0.072*scuff - 0.012*wear
-    SurfacePoint { mask: steel, dye, roughness, metallic: steel, height_mm: height }
+    let height = 0.12 + peel_mm + grain_mm - 0.072*scuff - 0.012*wear
+    let point = SurfacePoint { mask: steel, dye, roughness, metallic: steel, height_mm: height }
+    grain_finish(r, u, v, point, 0.82)
 }
