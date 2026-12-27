@@ -1,0 +1,71 @@
+namespace fiber
+
+// Even courses close the half-brick stagger. Distances to both joints are
+// measured in mm so a wider bed does not move the centres of the bricks.
+priv fn brick_point(r: FinishRecipe, u: f64, v: f64, mortar_mm: f64) -> SurfacePoint {
+    let mm = r.tile_mm
+    let columns = surface_period(mm / 225.0)
+    let rows = 2 * surface_period(mm / 140.0)
+    let (sand, sand_mm) = micrograin(r.seed ^ 201, u, v, mm / 0.72, 0.085, slab_field)
+    let clay = surface_field(r.seed ^ 203, u, v, mm / 3.8, field)
+    let firing = surface_field(r.seed ^ 205, u + clay / mm, v, mm / 24.0, field)
+    let drift = surface_field(r.seed ^ 207, u, v, mm / 17.0, field)
+    let y = frac(v + (0.85 * drift + 0.26 * clay) / mm) * rows.to_f64()
+    let row = y.to_u64()
+    let x = frac(u + (0.95 * firing + 0.19 * sand) / mm) * columns.to_f64() + 0.5 * (row % 2).to_f64()
+    let id = row * 16384 + x.to_u64() % columns
+    let dx = (0.5 - std.f64.abs(frac(x) - 0.5)) * mm / columns.to_f64()
+    let dy = (0.5 - std.f64.abs(frac(y) - 0.5)) * mm / rows.to_f64()
+    let corner = std.f64.maximum(0.0, 1.0 - std.f64.abs(dx - dy) / 5.0)
+    let edge = std.f64.minimum(dx, dy) - 1.25 * corner * corner - 0.5 * mortar_mm + 0.35 * clay + 0.18 * sand
+    let mortar = smooth(std.f64.clamp(0.5 - edge, 0.0, 1.0))
+    let face = smooth(std.f64.clamp((edge + 0.45) / 3.4, 0.0, 1.0))
+    let kiln = jitter(r.seed ^ 211, id)
+    let tone = 1.0 + 0.24 * kiln + 0.15 * firing + 0.12 * clay + 0.11 * sand
+    let lime = 0.34 + 0.058 * drift + 0.09 * sand
+    let dye = Color { r: mix(r.base.r * tone, lime, mortar), g: mix(r.base.g * tone, 0.92 * lime, mortar),
+        b: mix(r.base.b * tone, 0.78 * lime, mortar) }
+    let height = 0.65 + sand_mm + 0.13 * clay + face * (3.25 + 0.45 * jitter(r.seed ^ 213, id) + 0.22 * firing)
+    let finish = 0.81 - 0.39 * r.amount + 0.055 * clay
+    SurfacePoint { mask: mortar, dye, metallic: 0.0, height_mm: height, roughness: mix(finish, 0.92, mortar) + 0.05 * sand }
+}
+
+priv fn plaster_point(r: FinishRecipe, u: f64, v: f64, size_mm: f64) -> SurfacePoint {
+    let mm = r.tile_mm
+    let cells = mm / size_mm
+    let (dust, dust_mm) = micrograin(r.seed ^ 221, u, v, mm / 0.23, 0.009, slab_field)
+    let sand = surface_field(r.seed ^ 223, u, v, cells * 1.8, field)
+    let sweep = surface_field(r.seed ^ 227, u, v, mm / 21.0, field)
+    // Integer shear keeps trowel marks continuous through the tile edges.
+    let skim = surface_field(r.seed ^ 229, u, v + 3.0 * u + 0.03 * sweep, mm / 14.0, field)
+    let grit = surface_field(r.seed ^ 233, u + 0.31 * sand / cells, v + 0.23 * skim / cells, cells, field)
+    // Rescale the shared opening grid to the sand pitch, not its depth.
+    let (pores, depth) = pore_cells(r.seed ^ 239, frac(u + 0.09 * sand / cells), frac(v + 0.05 * dust / cells),
+        1.85 * cells, 0.12 - 0.64 * skim - 0.48 * grit)
+    let tone = (1.0 + 0.038 * sweep + 0.032 * skim + 0.06 * grit + 0.04 * dust) * (1.0 - 0.36 * pores)
+    let dye = Color { r: r.base.r * tone, g: r.base.g * tone, b: r.base.b * tone }
+    let height = 0.24 + 0.05 * skim + 0.042 * grit + 0.018 * sand + dust_mm - 0.12 * depth
+    let finish = 0.84 - 0.48 * r.amount + 0.055 * sand + 0.035 * dust
+    SurfacePoint { mask: pores, dye, metallic: 0.0, height_mm: height, roughness: mix(finish, 0.95, pores) }
+}
+
+priv fn asphalt_point(r: FinishRecipe, u: f64, v: f64, size_mm: f64) -> SurfacePoint {
+    let cells = r.tile_mm / size_mm
+    let (fines, fines_mm) = micrograin(r.seed ^ 241, u, v, cells * 4.7, 0.055, slab_field)
+    let grit = surface_field(r.seed ^ 243, u, v, cells * 2.3, field)
+    let bed = surface_field(r.seed ^ 247, u, v, r.tile_mm / 18.0, field)
+    let x = u + (0.19 * grit + 0.05 * fines) / cells
+    let y = v + (0.14 * bed + 0.08 * fines) / cells
+    // Both signs form crushed stone. The zero crossings leave binder
+    // channels between the rolled, nearly flat tops of adjacent chips.
+    let stone = surface_field(r.seed ^ 251, x, y, cells, field)
+    let chips = surface_field(r.seed ^ 253, x + y, y, cells * 1.7, slab_field)
+    let rise = std.f64.maximum(std.f64.abs(stone), 0.62 * std.f64.abs(chips)) + 0.08 * grit + 0.04 * bed
+    let aggregate = smooth(std.f64.clamp((rise - 0.23) / 0.21, 0.0, 1.0))
+    let crown = smooth(std.f64.clamp((rise - 0.12) / 0.44, 0.0, 1.0))
+    let tone = 0.68 + 0.14 * bed + 0.17 * fines + aggregate * (1.03 + 0.73 * stone + 0.34 * chips)
+    let dye = Color { r: r.base.r * tone, g: r.base.g * tone, b: r.base.b * tone }
+    let height = 0.29 + 0.11 * bed + fines_mm + 0.07 * grit + crown * (0.54 + 0.13 * stone)
+    let finish = mix(0.68, 0.89 - 0.36 * r.amount, aggregate) + 0.065 * fines
+    SurfacePoint { mask: aggregate, dye, metallic: 0.0, height_mm: height, roughness: finish }
+}

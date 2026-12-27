@@ -24,7 +24,8 @@ priv struct SurfacePlan {
 }
 
 @derive(Copy)
-priv enum SurfaceKind { Wood, Plywood, Coated, Concrete, Bare, Marble, Granite, Travertine, Product }
+priv enum SurfaceKind { Wood, Plywood, Coated, Concrete, Bare, Marble, Granite, Travertine,
+    Product, Brick, Plaster, Asphalt, Ceramic, Glass, Paper }
 
 priv struct FinishRecipe {
     kind: SurfaceKind,
@@ -35,6 +36,7 @@ priv struct FinishRecipe {
     knot_mm: f64, quarter: bool, ply_mm: f64,
     vertical: bool, brush_mm: f64, machining: f64, machining_mm: f64,
     vein_spacing_mm: f64, branching: f64, crystal_mm: f64, cavity_density: f64,
+    mortar_mm: f64, aggregate_mm: f64, body_mm: f64, frost_mm: f64, fiber_mm: f64,
     micrograin: f64, micrograin_mm: f64, micrograin_depth_mm: f64, micrograin_key: u64,
     fields: Vec<SurfaceField>, local: Map<str, Literal>, full: str
 }
@@ -42,7 +44,9 @@ priv struct FinishRecipe {
 priv fn surface_families() -> Vec<str> {
     ["walnut", "painted_metal", "mineral", "oak", "pine", "plywood", "steel", "aluminium", "copper", "brass",
         "marble", "granite", "travertine", "full_grain", "suede", "synthetic_leather",
-        "abs", "acrylic", "polypropylene", "rubber", "silicone", "foam", "carbon_fiber", "fiberglass"]
+        "abs", "acrylic", "polypropylene", "rubber", "silicone", "foam", "carbon_fiber", "fiberglass",
+        "brick", "plaster", "asphalt", "porcelain", "glazed_ceramic",
+        "terracotta", "glass", "paper", "cardboard", "kraft"]
 }
 
 priv fn structure_field(id: str, unit: str, value: str, lo: f64, hi: f64) -> SurfaceField {
@@ -78,26 +82,51 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
         "foam" => (.Product, "cells", "sheen", "B7AD98"),
         "carbon_fiber" => (.Product, "weave", "resin", "373A40"),
         "fiberglass" => (.Product, "weave", "resin", "D9D5BD"),
+        "brick" => (.Brick, "mortar", "polish", "A45138"),
+        "plaster" => (.Plaster, "pores", "polish", "E1DCCD"),
+        "asphalt" => (.Asphalt, "aggregate", "polish", "424242"),
+        "porcelain" => (.Ceramic, "body", "glaze", "F5F2EB"),
+        "glazed_ceramic" => (.Ceramic, "body", "glaze", "407F84"),
+        "terracotta" => (.Ceramic, "body", "glaze", "BB6846"),
+        "glass" => (.Glass, "frost", "polish", "FFFFFF"),
+        "paper" => (.Paper, "fibers", "coating", "F5F3EB"),
+        "cardboard" => (.Paper, "fibers", "coating", "B59C7B"),
+        "kraft" => (.Paper, "fibers", "coating", "BF935E"),
         _ => fail problem("E_FAMILY", ("family", family), "choose a surface family", surface_families()),
     }
     let metal = family == "painted_metal"
-    let structure: Vec<str> = ["base_color", "roughness", "height_mm", "normal"]
+    let structure: Vec<str> = ["roughness", "height_mm", "normal"]
+    if family != "glass" { structure = ["base_color", "roughness", "height_mm", "normal"] }
     if metal { structure.push("metallic") }
+    let finish = match family {
+        "porcelain" => "0.78", "terracotta" => "0", "glazed_ceramic" => "0.93", "glass" => "1",
+        "paper" => "0.45", "cardboard" | "kraft" => "0.05", _ => "0.5",
+    }
+    let brick = family == "brick"
     let fields: Vec<SurfaceField> = [
         SurfaceField { id: "seed", kind: "u64", unit: "integer", default_value: "42", changes_mask: true, channels: structure.clone() },
         SurfaceField { id: "mask_locked", kind: "boolean", unit: "flag", default_value: "true", choices: ["true", "false"] },
-        SurfaceField { id: "tile_mm", unit: "mm", default_value: "100", bounds: [50.0,1000.0], changes_mask: true, channels: structure.clone() },
+        SurfaceField { id: "tile_mm", unit: "mm", default_value: if brick { "240" } else { "100" },
+            bounds: [if brick { 200.0 } else { 50.0 },1000.0], changes_mask: true, channels: structure.clone() },
         SurfaceField { id: "color", kind: "RRGGBB", unit: "sRGB", default_value: tint, channels: ["base_color"] },
-        SurfaceField { id: control.clone(), unit: "ratio", default_value: "0.5", bounds: [0.0,1.0], channels: ["roughness"] }
+        SurfaceField { id: control.clone(), unit: "ratio", default_value: finish, bounds: [0.0,1.0],
+            channels: if family == "glass" { structure.clone() } else { ["roughness"] } }
     ]
     let plastic = detail == "mold"
     if kind is .Product {
         for f in product_fields(family) { fields.push(f.clone()) }
-        if family == "acrylic" {
-            fields.push(SurfaceField { id: "transmission", unit: "ratio", default_value: "1", bounds: [0.0,1.0] })
-            fields.push(SurfaceField { id: "ior", unit: "dimensionless", default_value: "1.49", bounds: [1.0,2.5] })
-            fields.push(SurfaceField { id: "thickness_mm", unit: "mm", default_value: "3", bounds: [0.01,1000.0] })
-        }
+    } else if brick {
+        fields.push(structure_field("mortar_mm", "mm", "10", 2.0, 16.0))
+    } else if family == "plaster" || family == "asphalt" {
+        fields.push(structure_field("aggregate_mm", "mm", if family == "plaster" { "1.2" } else { "5" }, 0.4, 10.0))
+    } else if kind is .Ceramic {
+        fields.push(structure_field("body_mm", "mm", match family { "porcelain" => "0.45", "terracotta" => "1.8", _ => "0.9" }, 0.2, 5.0))
+    } else if kind is .Glass {
+        let frost = structure_field("frost_mm", "mm", "0.6", 0.15, 4.0)
+        frost.channels = structure.clone()
+        fields.push(frost)
+    } else if kind is .Paper {
+        fields.push(structure_field("fiber_mm", "mm", match family { "paper" => "1.2", "kraft" => "3.5", _ => "2.2" }, 0.6, 8.0))
     } else if kind is .Bare {
         for f in bare_fields(family) { fields.push(f.clone()) }
     } else if kind is .Marble {
@@ -125,6 +154,12 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
         } else {
             fields.push(SurfaceField { id: "pore_depth_mm", unit: "mm", default_value: "0.32", bounds: [0.0,1.0], channels: ["height_mm", "normal"] })
         }
+    }
+    if family == "acrylic" || family == "glass" {
+        let glass = family == "glass"
+        fields.push(SurfaceField { id: "transmission", unit: "ratio", default_value: "1", bounds: [0.0,1.0] })
+        fields.push(SurfaceField { id: "ior", unit: "dimensionless", default_value: if glass { "1.52" } else { "1.49" }, bounds: [1.0,2.5] })
+        fields.push(SurfaceField { id: "thickness_mm", unit: "mm", default_value: if glass { "6" } else { "3" }, bounds: [0.01,1000.0] })
     }
     if metal || family == "mineral" || plastic {
         let grain: Vec<str> = ["roughness", "height_mm", "normal"]
@@ -182,9 +217,16 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
         f.effective = raw
     }
     if full.len() > 65536 { fail problem("E_INPUT", ("bytes", "${full.len()}"), "expanded recipe exceeds 65536 bytes", []) }
-    let scale = if detail == "pores" || detail == "cells" || family == "travertine" { 1.25 } else { 0.4 }
+    let scale = match family {
+        "travertine" | "asphalt" => 1.25,
+        "plaster" => 0.4, "brick" => 5.0, "glass" => 0.04, "paper" | "cardboard" | "kraft" => 0.16,
+        _ => if detail == "cells" || detail == "pores" { 1.25 } else { 0.4 },
+    }
     let amount = numbers.lookup(control) ?? 0.0
     FinishRecipe { kind, family, detail, control, seed, locked, base, height_scale_mm: scale, vertical, product: product_settings(numbers),
+        mortar_mm: numbers.lookup("mortar_mm") ?? 0.0, aggregate_mm: numbers.lookup("aggregate_mm") ?? 0.0,
+        body_mm: numbers.lookup("body_mm") ?? 0.0, frost_mm: numbers.lookup("frost_mm") ?? 0.0,
+        fiber_mm: numbers.lookup("fiber_mm") ?? 0.0,
         brush_mm: numbers.lookup("brush_mm") ?? 0.0, machining: numbers.lookup("machining") ?? 0.0,
         machining_mm: numbers.lookup("machining_mm") ?? 0.0,
         vein_spacing_mm: numbers.lookup("vein_spacing_mm") ?? 0.0, branching: numbers.lookup("branching") ?? 0.0,
@@ -284,6 +326,12 @@ priv fn sample_surface(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
         .Granite => granite_point(r,u,v),
         .Travertine => travertine_point(r,u,v),
         .Product => product_point(r,u,v),
+        .Brick => brick_point(r,u,v,r.mortar_mm),
+        .Plaster => plaster_point(r,u,v,r.aggregate_mm),
+        .Asphalt => asphalt_point(r,u,v,r.aggregate_mm),
+        .Ceramic => ceramic_point(r,u,v),
+        .Glass => glass_point(r,u,v),
+        .Paper => paper_point(r,u,v),
     }
 }
 

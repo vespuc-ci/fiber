@@ -1,0 +1,30 @@
+namespace fiber
+
+// Fired grain and pinholes remain in the body under a thin conformal glaze.
+priv fn ceramic_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let cells = r.tile_mm/r.body_mm
+    let (dust, ripple) = micrograin(r.seed ^ 811,u,v,cells*3.1,0.008,field)
+    let clay = surface_field(r.seed ^ 821,u + 0.24*dust/cells,v,cells,field)
+    let firing = surface_field(r.seed ^ 823,u,v,r.tile_mm/9.0,field)
+    let porosity = match r.family { "porcelain" => 0.12, "terracotta" => 1.0, _ => 0.4 }
+    let (pit,depth) = pore_cells(r.seed,u,v,r.tile_mm,0.85*porosity - 0.88 + 0.25*firing)
+    let body = smooth(std.f64.clamp(0.5 + 0.55*clay + 0.17*dust - pit,0.0,1.0))
+    let tone = 0.98 + porosity*(0.21*(body - 0.5) + 0.13*firing - 0.35*pit)
+    let dye = Color { r: r.base.r*tone, g: r.base.g*tone, b: r.base.b*tone }
+    let matte = 0.65 + 0.12*porosity + 0.10*clay
+    let glazed = 0.085 + 0.04*dust + 0.03*firing
+    SurfacePoint { mask: body, dye, metallic: 0.0, roughness: mix(matte,glazed,r.amount*(1.0-pit)),
+        height_mm: 0.24 + ripple + porosity*(0.08*clay + 0.025*firing - 0.12*depth) }
+}
+
+// Polishing reduces etch depth, not the location of the latent frost pattern.
+// Transmission through the pane belongs to the consuming application.
+priv fn glass_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let cells = r.tile_mm/r.frost_mm
+    let fine = surface_field(r.seed ^ 829,u,v,cells*2.7,field)
+    let etch = surface_field(r.seed ^ 839,u + fine*0.35/cells,v,cells,field)
+    let frost = smooth(std.f64.clamp(0.5 + 0.52*etch + 0.24*fine,0.0,1.0))
+    let strength = 1.0 - r.amount
+    SurfacePoint { mask: frost, dye: r.base, metallic: 0.0,
+        roughness: 0.018 + strength*(0.38 + 0.35*frost), height_mm: 0.032 - 0.025*strength*frost }
+}
