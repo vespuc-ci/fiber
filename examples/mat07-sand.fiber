@@ -1,0 +1,5 @@
+family = sand
+tile_mm = 100
+seed = 123
+aggregate_mm = 0.9
+polish = 0.1

@@ -1,0 +1,8 @@
+family = emissive
+tile_mm = 100
+seed = 123
+color = D9DDDF
+detail_mm = 2
+polish = 0.7
+emission_color = FFE2B8
+luminance_cd_m2 = 800

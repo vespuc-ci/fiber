@@ -1,0 +1,40 @@
+namespace fiber
+
+// Only surface relief and finish are sampled. The consuming shader handles
+// transmission, scattering and emission independently of the substrate tint.
+priv fn specialty_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let cells = r.tile_mm / r.frost_mm
+    let n = surface_period(cells).to_f64()
+    let matte = 1.0 - r.amount
+    if r.family == "water" {
+        // Two crossing wave trains with integer windings and a drifting phase.
+        let drift = surface_field(r.seed ^ 907,u,v,std.f64.maximum(2.0,cells * 0.36),field)
+        let swell = std.f64.sin(6.283185307179586 * (n * v + u + 0.35 * drift))
+        let chop = std.f64.sin(6.283185307179586 * ((n + 1.0) * u - n * v + 0.21 * drift))
+        let crest = 0.5 + 0.36 * swell + 0.14 * chop
+        let relief = std.f64.minimum(0.82,0.046 * r.tile_mm / n)
+        return SurfacePoint { mask: crest, dye: r.base, metallic: 0.0,
+            roughness: 0.012 + 0.13 * matte + 0.008 * crest, height_mm: 0.5 + relief * (crest - 0.5) }
+    }
+    if r.family == "ice" {
+        let shard = surface_field(r.seed ^ 911,u,v,std.f64.maximum(2.0,cells),field)
+        let (grain, relief) = micrograin(r.seed ^ 919,u + 0.3 * shard / n,v,cells * 3.2,0.012,field)
+        let frost = smooth(std.f64.clamp(1.0 - 2.4 * std.f64.abs(shard + 0.18 * grain),0.0,1.0))
+        return SurfacePoint { mask: frost, dye: r.base, metallic: 0.0,
+            roughness: 0.052 + 0.38 * matte + 0.28 * frost, height_mm: 0.5 + frost * (0.054 + relief) }
+    }
+    if r.family == "wax" {
+        // Rounded pools left by cooling wax, with shallow flow lines.
+        let flow = surface_field(r.seed ^ 929,u,v,std.f64.maximum(2.0,cells * 0.48),field)
+        let pool = surface_field(r.seed ^ 937,u + 0.45 * flow / n,v,std.f64.maximum(2.0,cells),field)
+        let bloom = smooth(0.5 + 0.5 * pool)
+        return SurfacePoint { mask: bloom, dye: r.base, metallic: 0.0,
+            roughness: 0.15 + 0.42 * matte + 0.12 * bloom, height_mm: 0.5 + 0.09 * (bloom - 0.5) + 0.018 * flow }
+    }
+    // Embossed diffuser lenslets on the unlit face of an emissive panel.
+    let x = 2.0 * frac(n * u + jitter(r.seed,941)) - 1.0
+    let y = 2.0 * frac(n * v + jitter(r.seed,947)) - 1.0
+    let lens = smooth(std.f64.maximum(0.0,1.0 - x * x - y * y))
+    SurfacePoint { mask: lens, dye: r.base, metallic: 0.0,
+        roughness: 0.24 + 0.36 * matte - 0.13 * lens, height_mm: 0.5 + 0.045 * lens }
+}

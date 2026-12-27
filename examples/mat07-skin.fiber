@@ -1,0 +1,4 @@
+family = skin
+tile_mm = 50
+seed = 123
+pore_depth_mm = 0.08

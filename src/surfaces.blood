@@ -25,7 +25,7 @@ priv struct SurfacePlan {
 
 @derive(Copy)
 priv enum SurfaceKind { Wood, Plywood, Coated, Concrete, Bare, Marble, Granite, Travertine,
-    Product, Brick, Plaster, Asphalt, Ceramic, Glass, Paper }
+    Product, Brick, Plaster, Asphalt, Ceramic, Glass, Paper, Skin, Nature, Fur, Bone, Food, Specialty }
 
 priv struct FinishRecipe {
     kind: SurfaceKind,
@@ -48,7 +48,8 @@ priv fn surface_families() -> Vec<str> {
         "marble", "granite", "travertine", "full_grain", "suede", "synthetic_leather",
         "abs", "acrylic", "polypropylene", "rubber", "silicone", "foam", "carbon_fiber", "fiberglass",
         "brick", "plaster", "asphalt", "porcelain", "glazed_ceramic",
-        "terracotta", "glass", "paper", "cardboard", "kraft"]
+        "terracotta", "glass", "paper", "cardboard", "kraft", "soil", "sand", "rock", "bark",
+        "skin", "fur", "bone", "fruit_skin", "bread", "chocolate", "water", "ice", "wax", "emissive"]
 }
 
 priv fn structure_field(id: str, unit: str, value: str, lo: f64, hi: f64) -> SurfaceField {
@@ -98,13 +99,28 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
         "paper" => (.Paper, "fibers", "coating", "F5F3EB"),
         "cardboard" => (.Paper, "fibers", "coating", "B59C7B"),
         "kraft" => (.Paper, "fibers", "coating", "BF935E"),
+        "skin" => (.Skin, "pores", "polish", "B9795B"),
+        "soil" => (.Nature, "clumps", "polish", "735039"),
+        "sand" => (.Nature, "grains", "polish", "D9BE93"),
+        "rock" => (.Nature, "cracks", "polish", "918476"),
+        "bark" => (.Nature, "fissures", "polish", "624332"),
+        "fur" => (.Fur, "fibers", "polish", "A2754E"),
+        "bone" => (.Bone, "pores", "polish", "E9DBBD"),
+        "fruit_skin" => (.Food, "pores", "polish", "EC8621"),
+        "bread" => (.Food, "crumb", "polish", "EED39C"),
+        "chocolate" => (.Food, "pores", "polish", "522C1F"),
+        "water" => (.Specialty, "ripples", "polish", "FFFFFF"),
+        "ice" => (.Specialty, "frost", "polish", "E4F3FA"),
+        "wax" => (.Specialty, "grain", "polish", "FBE5AE"),
+        "emissive" => (.Specialty, "diffuser", "polish", "EDEDEA"),
         _ => fail problem("E_FAMILY", ("family", family), "choose a surface family", surface_families()),
     }
     let metal = family == "painted_metal"
     let structure: Vec<str> = ["roughness", "height_mm", "normal"]
-    if family != "glass" { structure = ["base_color", "roughness", "height_mm", "normal"] }
+    if family != "glass" && !(kind is .Specialty) { structure = ["base_color", "roughness", "height_mm", "normal"] }
     if metal { structure.push("metallic") }
     let finish = match family {
+        "water" => "1", "ice" => "0.8", "soil" | "sand" | "bark" | "bread" => "0.1",
         "porcelain" => "0.78", "terracotta" => "0", "glazed_ceramic" => "0.93", "glass" => "1",
         "paper" => "0.45", "cardboard" | "kraft" => "0.05", _ => "0.5",
     }
@@ -140,6 +156,23 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
         fields.push(structure_field("branching", "ratio", "0.83", 0.0, 1.0))
     } else if kind is .Granite {
         fields.push(structure_field("crystal_mm", "mm", "2.4", 0.6, 6.0))
+    } else if kind is .Nature {
+        let pitch = match family { "soil" => "3", "sand" => "0.7", "rock" => "12", _ => "6" }
+        fields.push(structure_field("aggregate_mm", "mm", pitch, 0.3, 20.0))
+    } else if kind is .Fur {
+        fields.push(structure_field("fiber_mm", "mm", "3", 0.6, 8.0))
+        fields.push(SurfaceField { id: "fiber_direction", kind: "enum", unit: "axis", default_value: "vertical",
+            choices: ["vertical", "horizontal"], changes_mask: true, channels: structure })
+    } else if kind is .Specialty {
+        let pitch = match family { "water" => "16", "ice" => "4", "wax" => "2", _ => "0.8" }
+        let detail_field = structure_field("detail_mm", "mm", pitch, 0.3, 30.0)
+        detail_field.channels = structure.clone()
+        fields.push(detail_field)
+    } else if kind is .Food || kind is .Bone {
+        let depth = match family { "bread" => "0.85", "chocolate" => "0.04", "bone" => "0.35", _ => "0.12" }
+        fields.push(SurfaceField { id: "pore_depth_mm", unit: "mm", default_value: depth, bounds: [0.0,1.0], channels: ["height_mm", "normal"] })
+    } else if kind is .Skin {
+        fields.push(SurfaceField { id: "pore_depth_mm", unit: "mm", default_value: "0.06", bounds: [0.0,0.2], channels: ["height_mm", "normal"] })
     } else if kind is .Travertine {
         fields.push(structure_field("cavity_density", "ratio", "0.68", 0.0, 1.0))
         fields.push(SurfaceField { id: "pore_depth_mm", unit: "mm", default_value: "0.78", bounds: [0.0,1.0], channels: ["height_mm", "normal"] })
@@ -161,11 +194,18 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
             fields.push(SurfaceField { id: "pore_depth_mm", unit: "mm", default_value: "0.32", bounds: [0.0,1.0], channels: ["height_mm", "normal"] })
         }
     }
-    if family == "acrylic" || family == "glass" {
-        let glass = family == "glass"
+    if family == "acrylic" || family == "glass" || family == "water" || family == "ice" {
+        let index = match family { "glass" => "1.52", "water" => "1.333", "ice" => "1.31", _ => "1.49" }
+        let thickness = match family { "glass" => "6", "water" => "100", "ice" => "20", _ => "3" }
         fields.push(SurfaceField { id: "transmission", unit: "ratio", default_value: "1", bounds: [0.0,1.0] })
-        fields.push(SurfaceField { id: "ior", unit: "dimensionless", default_value: if glass { "1.52" } else { "1.49" }, bounds: [1.0,2.5] })
-        fields.push(SurfaceField { id: "thickness_mm", unit: "mm", default_value: if glass { "6" } else { "3" }, bounds: [0.01,1000.0] })
+        fields.push(SurfaceField { id: "ior", unit: "dimensionless", default_value: index, bounds: [1.0,2.5] })
+        fields.push(SurfaceField { id: "thickness_mm", unit: "mm", default_value: thickness, bounds: [0.01,1000.0] })
+    } else if family == "wax" {
+        fields.push(SurfaceField { id: "subsurface", unit: "ratio", default_value: "0.65", bounds: [0.0,1.0] })
+        fields.push(SurfaceField { id: "scattering_mm", unit: "mm", default_value: "3", bounds: [0.01,100.0] })
+    } else if family == "emissive" {
+        fields.push(SurfaceField { id: "emission_color", kind: "RRGGBB", unit: "sRGB", default_value: "FFF2DB" })
+        fields.push(SurfaceField { id: "luminance_cd_m2", unit: "cd/m2", default_value: "400", bounds: [0.0,1000000.0] })
     }
     if metal || family == "mineral" || plastic {
         let grain: Vec<str> = ["roughness", "height_mm", "normal"]
@@ -237,11 +277,11 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
             let dye = color(f.id,hex) catch {
                 Invalid { .. } => fail problem("E_COLOR", (f.id.clone(),raw), "expected six sRGB hex digits", [f.default_value.clone()])
             }
-            if f.id == "color" { base = dye } else { joint_color = dye }
+            if f.id == "color" { base = dye } else if f.id == "joint_color" { joint_color = dye }
         } else if !f.choices.contains(raw) {
             fail problem("E_VALUE", (f.id.clone(),raw), "choose one of the listed values", f.choices.clone())
         } else if f.id == "mask_locked" { locked = raw == "true" }
-        else if f.id == "brush_direction" { vertical = raw == "vertical" }
+        else if f.id == "brush_direction" || f.id == "fiber_direction" { vertical = raw == "vertical" }
         else if f.id == "cut" { quarter = raw == "quarter" }
         if pattern == "none" && placement_field(f.id) && f.id != "layout" {
             if parsed.values.contains(f.id) { fail problem("E_VALUE", (f.id.clone(),raw), "choose a layout first", ["layout = grid"]) }
@@ -250,6 +290,10 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
     }
     if full.len() > 65536 { fail problem("E_INPUT", ("bytes", "${full.len()}"), "expanded recipe exceeds 65536 bytes", []) }
     let scale = match family {
+        "skin" => 0.3,
+        "soil" | "sand" | "rock" | "bark" => 4.0,
+        "fur" | "bone" | "fruit_skin" | "bread" | "chocolate" => 1.5,
+        "water" | "ice" | "wax" | "emissive" => 1.0,
         "travertine" | "asphalt" => 1.25,
         "plaster" => 0.4, "brick" => 5.0, "glass" => 0.04, "paper" | "cardboard" | "kraft" => 0.16,
         _ => if detail == "cells" || detail == "pores" { 1.25 } else { 0.4 },
@@ -267,7 +311,7 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
         joint_color, joint_roughness: numbers.lookup("joint_roughness") ?? 0.0,
         extra, rust, rust_seed, scratch_key: scratch_seed ?? seed,
         mortar_mm: numbers.lookup("mortar_mm") ?? 0.0, aggregate_mm: numbers.lookup("aggregate_mm") ?? 0.0,
-        body_mm: numbers.lookup("body_mm") ?? 0.0, frost_mm: numbers.lookup("frost_mm") ?? 0.0,
+        body_mm: numbers.lookup("body_mm") ?? 0.0, frost_mm: numbers.lookup(if kind is .Specialty { "detail_mm" } else { "frost_mm" }) ?? 0.0,
         fiber_mm: numbers.lookup("fiber_mm") ?? 0.0,
         brush_mm: numbers.lookup("brush_mm") ?? 0.0, machining: numbers.lookup("machining") ?? 0.0,
         machining_mm: numbers.lookup("machining_mm") ?? 0.0,
@@ -392,6 +436,12 @@ priv fn substrate_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
         .Ceramic => ceramic_point(r,u,v),
         .Glass => glass_point(r,u,v),
         .Paper => paper_point(r,u,v),
+        .Skin => skin_point(r,frac(u),frac(v)),
+        .Nature => nature_point(r,frac(u),frac(v)),
+        .Fur => fur_point(r,frac(u),frac(v)),
+        .Bone => bone_point(r,frac(u),frac(v)),
+        .Food => food_point(r,frac(u),frac(v)),
+        .Specialty => specialty_point(r,frac(u),frac(v)),
     }
 }
 

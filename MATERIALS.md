@@ -102,6 +102,35 @@ work=$(mktemp -d out/glass.XXXXXX)
 
 All three glass bakes supply an sRGB tint, roughness, zero metallic, height and normal maps. `frost.png` is an authoring mask, not opacity. At full polish the mask remains available but the relief is flat. Read `transmission` (default 1), `ior` (1.52, dimensionless) and `thickness_mm` (6 mm unless overridden) from `recipe.fiber` or the manifest's `fields[].effective`. These constants do not change the PNGs. Set transmission and IOR on a refractive shader and supply the pane thickness in the target application. Use the tint for transmission, not opaque paint. Fiber does not simulate refraction or distance-dependent absorption.
 
+## Natural surfaces, food and optical materials
+
+Try a pair of skin tiles with the same pores but different relief:
+
+```sh
+work=$(mktemp -d out/skin.XXXXXX)
+./out/csfiber describe skin --field pore_depth_mm --json
+./out/csfiber surface bake examples/mat07-skin.fiber "$work/base" 512
+./out/csfiber generate skin "$work/deep" 512 --set seed=123 --set tile_mm=50 --set pore_depth_mm=0.15
+./out/csfiber surface quality "$work/deep"
+```
+
+Only `height.png` and `normal.png` change. For other examples, use `examples/mat07-<name>.fiber` (`fruit-skin.fiber` uses the family `fruit_skin`). `polish` adjusts roughness without moving features. Unlock the mask before editing placement fields such as `aggregate_mm` or `fiber_direction`.
+
+| Family | Structure and control |
+|---|---|
+| `soil`, `sand` | `aggregate_mm` scales clusters with fine grains or raised grains from the shared pore grid. |
+| `rock`, `bark` | The same pitch controls tilted strata with cracks or wandering longitudinal fissures. Both use periodic fields and micrograin. |
+| `skin`, `bone` | Shared pore cells cut fine follicles along creases or sparse cavities in a dense matrix. `pore_depth_mm` changes depth only. |
+| `fur` | Periodic filaments bend in bundles. Set `fiber_mm` and `fiber_direction` (`vertical` or `horizontal`). This is a surface, not groom geometry. |
+| `fruit_skin`, `bread`, `chocolate` | Adjust `pore_depth_mm` for dimples with raised rims, two scales of crumb or bubbles in a moulded tablet. All combine pore cells and micrograin. |
+| `water`, `ice`, `wax`, `emissive` | `detail_mm` spaces periodic wave crests, frost, cooling patterns or diffuser lenses. The mask describes surface structure, not opacity or emitted light. |
+
+The last four recipes export unlit base color, roughness, zero metallic, height, normal and a mask. Read the following **constants** from `recipe.fiber` or `manifest.json` → `fields[].effective`. Changing them alone does not alter any PNG:
+
+- Water and ice need a refractive shader with `ior`, `transmission` and a physical path length (`thickness_mm`). Waves are static relief, not a fluid simulation.
+- Wax needs subsurface scattering. Use `subsurface` as the weight and convert `scattering_mm` to the application's distance units.
+- For an emissive panel, use `emission_color` (sRGB) and `luminance_cd_m2` (cd/m²) on a compatible emission shader. Calibrate intensity in the target application. `color` remains the reflective tint.
+
 ## Lay out ceramic or wood pieces
 
 ```sh
