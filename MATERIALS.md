@@ -102,6 +102,21 @@ work=$(mktemp -d out/glass.XXXXXX)
 
 All three glass bakes supply an sRGB tint, roughness, zero metallic, height and normal maps. `frost.png` is an authoring mask, not opacity. At full polish the mask remains available but the relief is flat. Read `transmission` (default 1), `ior` (1.52, dimensionless) and `thickness_mm` (6 mm unless overridden) from `recipe.fiber` or the manifest's `fields[].effective`. These constants do not change the PNGs. Set transmission and IOR on a refractive shader and supply the pane thickness in the target application. Use the tint for transmission, not opaque paint. Fiber does not simulate refraction or distance-dependent absorption.
 
+## Lay out ceramic or wood pieces
+
+```sh
+work=$(mktemp -d out/layout.XXXXXX)
+./out/csfiber generate porcelain "$work/grid" 512 --set layout=grid --set joint_color=81796C
+./out/csfiber surface bake examples/mat08-herringbone.fiber "$work/oak" 1024
+./out/csfiber surface quality "$work/oak"
+```
+
+Use `layout` on porcelain, glazed ceramic, terracotta, oak, walnut or pine. The default `none` takes no piece or joint settings. `piece_width_mm` and `piece_length_mm` include the joint and must divide `tile_mm`. Set `joint_mm` below the narrowest cut. The recessed mineral filler has independent `joint_color` and `joint_roughness`. White in `joint.png` means filler; the grain or body mask remains separate.
+
+`grid` aligns the pieces. `offset` and `brick_bond` shift alternate rows by a quarter and half pitch respectively. Both need even row counts, as do `hexagon` and `chevron` (horizontal intercept and vertical run at 45°). `mosaic` subdivides alternate cells and needs even counts on both axes. `herringbone` needs even rows and a length equal to two or more whole widths. `random_plank` varies end cuts around a nominal length greater than the width, with at least two lengths per repeat.
+
+Set `layout_direction=horizontal` for a quarter turn and `layout_x_mm` / `layout_y_mm` to shift the origin. `layout_seed` controls plank cuts and `piece_variation` controls texture offsets, tone and square-piece rotation. Use `color` and the family finish for the face. For cloth stripes or checks, use repeating `warp` colors alone or with `weft` colors instead of a surface layout.
+
 ## Recolor painted metal
 
 This changes the paint without moving the scratches. Run from the repository root after [building Fiber](README.md#build). The example uses `jq` to read JSON.
@@ -121,6 +136,17 @@ cmp "$work/blue/scratches.png" "$work/red/scratches.png"
 `cmp` should print nothing. Compare `albedo.png` to see the new color. Exposed steel stays the same. Use `color` for tint and `paint` for the finish.
 
 `mask_locked` protects placement by default. To change a field marked `changes_mask`, first edit `mask_locked` to `false`, save the returned `source`, then run `surface check` on that file for its new revision. Unlocking alone does not move the pattern.
+
+## Match wear on ABS and painted steel
+
+```sh
+work=$(mktemp -d out/wear.XXXXXX)
+./out/csfiber generate abs "$work/abs" 512 --set scratch_density=0.8
+./out/csfiber surface bake examples/mat09-rust.fiber "$work/steel" 512
+cmp "$work/abs/scratches.png" "$work/steel/scratches.png"
+```
+
+Match `tile_mm`, `scratch_density` and `scratch_seed` (`auto` follows `seed`). ABS defaults to clean and develops pale, shallow cuts without metal. Painted steel defaults to density 0.45. `scratches.png` records through-cuts, not every light scuff. On steel, `rust` replaces exposed metal with rough oxide. `rust.png` is absolute coverage inside the cut, not another multiplier. Change `rust_seed` to move oxidation only. Set `rust=0` to remove it and `scratch_density=0` for intact paint.
 
 ## Add raised grain to concrete or paint
 

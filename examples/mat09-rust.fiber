@@ -1,0 +1,6 @@
+family = painted_metal
+seed = 42
+tile_mm = 100
+scratch_density = 0.8
+rust = 0.5
+rust_seed = 73

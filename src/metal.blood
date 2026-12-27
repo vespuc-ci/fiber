@@ -41,7 +41,7 @@ priv fn bare_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
 
 // A drag may catch at several points. The thinner tracks follow the same
 // curved path, but start and release at different positions along it.
-priv fn metal_drag(key: u64, dx: f64, dy: f64) -> f64 {
+priv fn scratch_drag(key: u64, dx: f64, dy: f64) -> f64 {
     let span = 0.5 + 0.5*jitter(key,3)
     let half = 1.5 + 12.5*span*span
     if dx*dx + dy*dy > half*half + 16.0 { return 0.0 }
@@ -82,10 +82,10 @@ priv fn metal_drag(key: u64, dx: f64, dy: f64) -> f64 {
 
 // Search the neighbouring cells in mm, wrapping only the identity of each
 // drag. Its entire footprint fits inside a cell radius (at least 16 mm).
-priv fn metal_wear(r: FinishRecipe, u: f64, v: f64) -> f64 {
-    if r.scratch_density == 0.0 { return 0.0 }
-    let n = (r.tile_mm/16.0).to_u64()
-    let pitch = r.tile_mm/n.to_f64()
+priv fn scratch_load(seed: u64, mm: f64, density: f64, u: f64, v: f64) -> f64 {
+    if density == 0.0 { return 0.0 }
+    let n = (mm/16.0).to_u64()
+    let pitch = mm/n.to_f64()
     let x = u*n.to_f64()
     let y = v*n.to_f64()
     let wear = 0.0
@@ -94,11 +94,11 @@ priv fn metal_wear(r: FinishRecipe, u: f64, v: f64) -> f64 {
         for i in 0..3 {
             let col = (x.to_u64()+n+i-1)%n
             for k in 0..2 {
-                let key = r.seed ^ ((row*512 + col*2 + k)*7919)
-                if jitter(key,0) >= 2.0*r.scratch_density - 1.0 { continue }
+                let key = seed ^ ((row*512 + col*2 + k)*7919)
+                if jitter(key,0) >= 2.0*density - 1.0 { continue }
                 let dx = (frac(x)+0.5-i.to_f64()-0.5*jitter(key,1))*pitch
                 let dy = (frac(y)+0.5-j.to_f64()-0.5*jitter(key,2))*pitch
-                wear = std.f64.maximum(wear,metal_drag(key,dx,dy))
+                wear = std.f64.maximum(wear,scratch_drag(key,dx,dy))
             }
         }
     }
@@ -108,20 +108,34 @@ priv fn metal_wear(r: FinishRecipe, u: f64, v: f64) -> f64 {
 priv fn metal_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
     let (peel, peel_mm) = micrograin(r.seed ^ 7321, u, v, r.tile_mm * 1.6, 0.006, field)
     let (grain, grain_mm) = micrograin(r.seed ^ 9413, u, v, r.tile_mm * 5.2, 0.003, field)
-    let wear = metal_wear(r,u,v)*(1.0 + 0.16*grain)
+    let (wear,steel) = scratch_trace(r.scratch_key,r.tile_mm,r.scratch_density,u,v)
     let scuff = std.f64.minimum(1.0,wear/0.64)
-    // A 1% gap survives 2x2 averaging and 8-bit rounding. A texel encoded
-    // as 255 must have no residual paint in any of the four samples.
-    let coverage = smooth(std.f64.clamp((wear-0.51)/0.26,0.0,1.0))
-    let steel = if coverage > 0.99 { 1.0 } else if coverage < 0.01 { 0.0 } else { coverage }
     let tone = 1.0 + 0.038*peel + 0.021*grain + 0.14*scuff
     let peak = std.f64.maximum(r.base.r,std.f64.maximum(r.base.g,r.base.b))
     let paint = (1.0 - steel)*tone/std.f64.maximum(1.0,tone*peak)
-    let bare = steel*(1.0 + 0.08*grain - 0.07*(wear-0.8))
-    let dye = Color { r: r.base.r*paint + 0.56*bare, g: r.base.g*paint + 0.57*bare, b: r.base.b*paint + 0.58*bare }
+    // Replace only the exposed fraction, never the paint at blended edges.
+    let (oxide,flake): (f64,f64) = if r.rust > 0.0 && steel > 0.0 {
+        steel_oxide(r.rust_seed,r.tile_mm,u,v,r.rust,steel)
+    } else { (0.0,0.0) }
+    let metal = steel - oxide
+    let bare = metal*(1.0 + 0.08*grain - 0.07*(wear-0.8))
+    let scale = oxide*(1.0 + 0.42*flake)
+    let dye = Color { r: r.base.r*paint + 0.56*bare + 0.29*scale,
+        g: r.base.g*paint + 0.57*bare + 0.072*scale, b: r.base.b*paint + 0.58*bare + 0.019*scale }
     let finish = 0.73 - 0.55*r.amount + 0.034*peel + 0.026*grain + 0.09*scuff
-    let roughness = (1.0-steel)*finish + steel*(0.34 + 0.055*grain)
-    let height = 0.12 + peel_mm + grain_mm - 0.072*scuff - 0.012*wear
-    let point = SurfacePoint { mask: steel, dye, roughness, metallic: steel, height_mm: height }
+    let roughness = (1.0-steel)*finish + metal*(0.34 + 0.055*grain) + oxide*(0.86 + 0.08*flake)
+    let height = 0.12 + peel_mm + grain_mm - 0.072*scuff - 0.012*wear + oxide*(0.024 + 0.016*flake)
+    let point = SurfacePoint { mask: steel, extra_mask: oxide, dye, roughness, metallic: metal, height_mm: height }
     grain_finish(r, u, v, point, 0.82)
+}
+
+// Moisture pockets grow into smaller islands of scale. Both fields wrap
+// on the physical repeat; the oxide can never outgrow the missing paint.
+priv fn steel_oxide(seed: u64, mm: f64, u: f64, v: f64, amount: f64, steel: f64) -> (f64, f64) {
+    let damp = surface_field(seed ^ 811,u,v,mm/3.6,field)
+    let flake = surface_field(seed ^ 823,u,v,mm/0.32,field)
+    let threshold = 0.5 - 0.36*damp - 0.14*flake
+    let growth = smooth(std.f64.clamp((amount - 0.8*threshold)/0.2,0.0,1.0))
+    let oxide = steel*growth
+    (if oxide < 0.01 { 0.0 } else { oxide },flake)
 }

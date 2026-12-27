@@ -1,0 +1,8 @@
+family = oak
+tile_mm = 600
+layout = herringbone
+piece_width_mm = 60
+piece_length_mm = 300
+joint_mm = 2
+piece_variation = 0.65
+joint_color = 483325

@@ -1,0 +1,60 @@
+namespace fiber
+
+priv fn placement_field(id: str) -> bool {
+    id == "layout" || id.starts_with("layout_") || id.starts_with("piece_") || id.starts_with("joint_")
+}
+
+priv fn layout_fields() -> Vec<SurfaceField> {
+    let channels: Vec<str> = ["base_color", "roughness", "height_mm", "normal"]
+    [SurfaceField { id: "layout", kind: "enum", unit: "pattern", default_value: "none",
+        choices: ["none", "grid", "offset", "brick_bond", "random_plank", "herringbone", "chevron", "hexagon", "mosaic"],
+        changes_mask: true, channels: channels.clone() },
+        SurfaceField { id: "layout_direction", kind: "enum", unit: "orientation", default_value: "vertical",
+            choices: ["vertical", "horizontal"], changes_mask: true, channels: channels.clone() },
+        structure_field("layout_x_mm", "mm", "0", 0.0, 1000.0),
+        structure_field("layout_y_mm", "mm", "0", 0.0, 1000.0),
+        structure_field("piece_width_mm", "mm", "25", 5.0, 1000.0),
+        structure_field("piece_length_mm", "mm", "25", 5.0, 1000.0),
+        structure_field("joint_mm", "mm", "2", 0.2, 20.0),
+        structure_field("piece_variation", "ratio", "0.25", 0.0, 1.0),
+        SurfaceField { id: "layout_seed", kind: "u64", unit: "integer", default_value: "17", changes_mask: true, channels },
+        SurfaceField { id: "joint_color", kind: "RRGGBB", unit: "sRGB", default_value: "81796C", channels: ["base_color"] },
+        SurfaceField { id: "joint_roughness", unit: "ratio", default_value: "0.8", bounds: [0.0,1.0], channels: ["roughness"] }]
+}
+
+priv fn placement(pattern: str, numbers: Map<str, f64>, seed: u64, horizontal: bool) -> LayoutSettings fails { Invalid } {
+    let s = LayoutSettings { pattern: pattern.clone(), width: numbers.lookup("piece_width_mm") ?? 25.0,
+        length: numbers.lookup("piece_length_mm") ?? 25.0, gap: numbers.lookup("joint_mm") ?? 2.0,
+        variation: numbers.lookup("piece_variation") ?? 0.0, seed, horizontal,
+        x_mm: numbers.lookup("layout_x_mm") ?? 0.0, y_mm: numbers.lookup("layout_y_mm") ?? 0.0 }
+    if pattern == "none" { return s }
+    let mm = numbers.lookup("tile_mm") ?? 100.0
+    let axes: Vec<str> = ["piece_width_mm", "piece_length_mm"]
+    for key in axes {
+        let pitch = numbers.lookup(key) ?? 25.0
+        if std.f64.abs(surface_period(mm/pitch).to_f64()*pitch-mm) > 0.000001 {
+            fail problem("E_RANGE", (key.clone(),"$pitch"), "pitch must divide tile_mm exactly", ["${mm/2.0}"])
+        }
+    }
+    layout_validate(s,mm)?
+    s
+}
+
+// Piece texture follows the cut. The recessed mineral bed stays continuous
+// across cuts; its aggregate has a fixed physical scale and independent key.
+priv fn composed_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let x = frac(u-r.layout.x_mm/r.tile_mm)
+    let y = frac(v-r.layout.y_mm/r.tile_mm)
+    let cell = if r.layout.horizontal { layout_point(r.layout,r.tile_mm,y,1.0-x) }
+        else { layout_point(r.layout,r.tile_mm,x,y) }
+    let face = substrate_point(r,cell.u,cell.v)
+    let w = cell.joint
+    let (sand, relief) = micrograin(951,u,v,r.tile_mm/0.55,0.016,slab_field)
+    let fines = surface_field(953,u,v,r.tile_mm/2.1,slab_field)
+    let tint = 1.0 + 0.14*sand + 0.10*fines
+    let dye = Color { r: mix(face.dye.r*cell.tone,r.joint_color.r*tint,w),
+        g: mix(face.dye.g*cell.tone,r.joint_color.g*tint,w), b: mix(face.dye.b*cell.tone,r.joint_color.b*tint,w) }
+    SurfacePoint { dye, mask: face.mask*(1.0-w), extra_mask: w, metallic: face.metallic*(1.0-w),
+        roughness: mix(face.roughness,std.f64.clamp(r.joint_roughness+0.07*sand,0.0,1.0),w),
+        height_mm: mix(face.height_mm,0.065+relief+0.012*fines,w) }
+}

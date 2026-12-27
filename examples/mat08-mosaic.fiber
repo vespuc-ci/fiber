@@ -1,0 +1,8 @@
+family = terracotta
+tile_mm = 200
+layout = mosaic
+piece_width_mm = 25
+piece_length_mm = 25
+joint_mm = 1.5
+piece_variation = 0.85
+joint_color = DDCDB4
