@@ -1,0 +1,30 @@
+namespace fiber
+
+// A stroke has a continuous load even where it only grazes the finish.
+// Keep the legacy fine-scale interruption keyed to the tool, not the tint
+// or the receiving material. The second value is the through-cut footprint.
+priv fn scratch_trace(seed: u64, mm: f64, density: f64, u: f64, v: f64) -> (f64, f64) {
+    let load = scratch_load(seed,mm,density,u,v)
+    if load == 0.0 { return (0.0,0.0) }
+    let grit = surface_field(seed ^ 9413,u,v,mm*5.2,field)
+    let wear = load*(1.0 + 0.16*grit)
+    // A 1% gap survives 2x2 averaging and 8-bit rounding. A texel encoded
+    // as 255 must have no residual paint in any of the four samples.
+    let coverage = smooth(std.f64.clamp((wear-0.51)/0.26,0.0,1.0))
+    let cut = if coverage > 0.99 { 1.0 } else if coverage < 0.01 { 0.0 } else { coverage }
+    (wear,cut)
+}
+
+// Stress whitening and a shallow gouge in molded ABS. Preserve the mold
+// and grain masks; a through-cut reference does not imply a metal layer.
+priv fn scratched_abs(move body: SurfacePoint, seed: u64, mm: f64, density: f64, u: f64, v: f64) -> SurfacePoint {
+    let (wear,cut) = scratch_trace(seed,mm,density,u,v)
+    if wear == 0.0 { return body }
+    let scuff = std.f64.minimum(1.0,wear/0.64)
+    let white = 0.045*scuff + 0.09*cut
+    body.extra_mask = cut
+    body.dye = Color { r: mix(body.dye.r,1.0,white), g: mix(body.dye.g,1.0,white), b: mix(body.dye.b,1.0,white) }
+    body.roughness = mix(body.roughness,0.86,0.58*scuff + 0.24*cut)
+    body.height_mm -= 0.016*scuff + 0.021*wear
+    body
+}

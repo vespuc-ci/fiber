@@ -1,0 +1,8 @@
+family = walnut
+tile_mm = 600
+layout = chevron
+piece_width_mm = 75
+piece_length_mm = 300
+joint_mm = 2
+piece_variation = 0.6
+joint_color = 332217

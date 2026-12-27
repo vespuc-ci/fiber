@@ -1,0 +1,8 @@
+family = porcelain
+tile_mm = 210
+layout = hexagon
+piece_width_mm = 30
+piece_length_mm = 26.25
+joint_mm = 2
+piece_variation = 0.45
+joint_color = 646363

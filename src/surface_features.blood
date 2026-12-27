@@ -20,7 +20,7 @@ priv fn micrograin(key: u64, u: f64, v: f64, cells: f64, amplitude_mm: f64,
 // Raised grains sit on the remaining paste or paint, not in holes or on
 // exposed steel. Blend before averaging so the exported mask drives both maps.
 priv fn grain_finish(r: FinishRecipe, u: f64, v: f64, point: SurfacePoint, rough: f64) -> SurfacePoint {
-    if r.micrograin == 0.0 { return point }
+    if r.micrograin == 0.0 { return point.clone() }
     // Break up straight lattice rows, including the cut at the tile edges.
     // Warp distances are fractions of the grain pitch, not texels.
     let cells = r.tile_mm / r.micrograin_mm
@@ -29,7 +29,7 @@ priv fn grain_finish(r: FinishRecipe, u: f64, v: f64, point: SurfacePoint, rough
     let dy = surface_field(key ^ 197, u, v, cells * 0.43, field)
     let sample = surface_field(key, u + (0.5 + 0.75 * dx) / cells, v + (0.5 + 0.75 * dy) / cells, cells, field)
     let coverage = smooth(std.f64.clamp(0.5 + sample, 0.0, 1.0)) * r.micrograin * (1.0 - point.mask)
-    let result = point
+    let result = point.clone()
     result.grain_mask = coverage
     result.height_mm += coverage * r.micrograin_depth_mm
     result.roughness = mix(point.roughness, rough, coverage)

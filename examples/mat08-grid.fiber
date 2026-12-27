@@ -1,0 +1,10 @@
+family = porcelain
+tile_mm = 100
+layout = grid
+piece_width_mm = 25
+piece_length_mm = 25
+joint_mm = 2
+layout_seed = 17
+piece_variation = 0.25
+joint_color = 81796C
+joint_roughness = 0.8

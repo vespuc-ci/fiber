@@ -1,0 +1,8 @@
+family = terracotta
+tile_mm = 600
+layout = brick_bond
+piece_width_mm = 200
+piece_length_mm = 75
+joint_mm = 8
+piece_variation = 0.65
+joint_color = B8AF99

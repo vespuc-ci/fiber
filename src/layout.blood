@@ -1,0 +1,172 @@
+namespace fiber
+
+priv struct LayoutSettings {
+    pattern: str,
+    width: f64,
+    length: f64,
+    gap: f64,
+    variation: f64,
+    seed: u64,
+    horizontal: bool, x_mm: f64, y_mm: f64,
+}
+
+@derive(Copy)
+priv struct LayoutPoint {
+    u: f64,
+    v: f64,
+    tone: f64,
+    joint: f64,
+}
+
+// Called after the resolver has checked both pitches divide the repeat.
+priv fn layout_validate(s: LayoutSettings, mm: f64) fails { Invalid } {
+    let nx = surface_period(mm / s.width)
+    let ny = surface_period(mm / s.length)
+    if (s.pattern == "offset" || s.pattern == "brick_bond" || s.pattern == "hexagon" || s.pattern == "chevron" || s.pattern == "mosaic") && ny % 2 != 0 {
+        fail problem("E_RANGE", ("piece_length_mm","${s.length}"), "this layout needs an even number of length pitches per tile", ["${mm/2.0}"])
+    }
+    if s.pattern == "herringbone" && (ny % 2 != 0 || nx % ny != 0 || nx / ny < 2) {
+        fail problem("E_RANGE", ("layout",s.pattern.clone()), "use an even number of lengths per tile and at least two whole widths per length", ["grid"])
+    }
+    if s.pattern == "random_plank" && (ny < 2 || s.length <= s.width) {
+        fail problem("E_RANGE", ("layout",s.pattern.clone()), "use at least two nominal lengths per tile, each longer than the width", ["grid"])
+    }
+    if s.pattern == "mosaic" && nx % 2 != 0 {
+        fail problem("E_RANGE", ("piece_width_mm","${s.width}"), "mosaic needs an even number of width pitches per tile", ["${mm/2.0}"])
+    }
+    let limit = layout_span(s)
+    if s.gap >= limit {
+        fail problem("E_RANGE", ("joint_mm","${s.gap}"), "joint must be narrower than the smallest cut ($limit mm)", ["1"])
+    }
+}
+
+priv fn layout_span(s: LayoutSettings) -> f64 {
+    let span = match s.pattern {
+        "mosaic" => 0.5 * std.f64.minimum(s.width,s.length),
+        "chevron" => s.width / std.f64.sqrt(2.0),
+        "random_plank" => 0.64 * s.length,
+        "hexagon" => 4.0 / std.f64.sqrt(4.0/(s.width*s.width) + 9.0/(s.length*s.length)),
+        _ => std.f64.minimum(s.width,s.length),
+    }
+    std.f64.minimum(span,std.f64.minimum(s.width,s.length))
+}
+
+// Local axes are across and along the grain. Edge is normal distance in mm,
+// independent of both joint width and the substrate's texture coordinates.
+priv fn layout_finish(s: LayoutSettings, mm: f64, id: u64, dx: f64, dy: f64, edge: f64) -> LayoutPoint {
+    let joint = if s.gap > 0.0 {
+        let feather = 0.5 * std.f64.minimum(s.gap,layout_span(s) - s.gap)
+        smooth(std.f64.clamp(0.5 + (0.5 * s.gap - edge) / feather, 0.0, 1.0))
+    } else { 0.0 }
+
+    // Rotate in physical space before converting to the substrate's tile UV.
+    let turns = s.width == s.length && s.pattern != "chevron"
+    let turn = if turns && s.variation > 0.0 { (2.0 * (1.0 + jitter(s.seed ^ 901, id))).to_u64() } else { 0 }
+    let (a, b) = match turn {
+        1 => (-dy, dx),
+        2 => (-dx, -dy),
+        3 => (dy, -dx),
+        _ => (dx, dy),
+    }
+    LayoutPoint {
+        u: frac(0.5 + a / mm + 0.5 * s.variation * jitter(s.seed ^ 903, id)),
+        v: frac(0.5 + b / mm + 0.5 * s.variation * jitter(s.seed ^ 905, id)),
+        tone: 1.0 + 0.15 * s.variation * jitter(s.seed ^ 907, id),
+        joint,
+    }
+}
+
+priv fn layout_rect(s: LayoutSettings, mm: f64, id: u64, x: f64, y: f64, w: f64, h: f64) -> LayoutPoint {
+    let edge = std.f64.minimum(0.5*w - std.f64.abs(x), 0.5*h - std.f64.abs(y))
+    layout_finish(s,mm,id,x,y,edge)
+}
+
+// Each end cut belongs to both neighbours. Jitter is bounded to 18% of
+// nominal length so only the preceding or following interval can own y.
+priv fn plank_cut(s: LayoutSettings, base: u64, rows: u64, i: u64) -> f64 {
+    i.to_f64() + 0.18*jitter(s.seed ^ 911,base + i % rows)
+}
+
+priv fn layout_plank(s: LayoutSettings, mm: f64, x: f64, v: f64) -> LayoutPoint {
+    let rows = surface_period(mm/s.length)
+    let base = x.to_u64()*rows
+    let y = rows.to_f64() + frac(v + 0.5*jitter(s.seed ^ 909,x.to_u64()))*rows.to_f64()
+    let i = y.to_u64()
+    if y < plank_cut(s,base,rows,i) { i -= 1 }
+    else if y >= plank_cut(s,base,rows,i+1) { i += 1 }
+    let lo = plank_cut(s,base,rows,i)
+    let hi = plank_cut(s,base,rows,i+1)
+    layout_rect(s,mm,base + i % rows,(frac(x)-0.5)*s.width,(y-0.5*(lo+hi))*s.length,s.width,(hi-lo)*s.length)
+}
+
+// Diagonal bands of k unit squares interlock. Hash the wrapped starting
+// square, not the current square, even when the board crosses a tile edge.
+priv fn layout_herringbone(s: LayoutSettings, mm: f64, x: f64, y: f64, n: u64) -> LayoutPoint {
+    let k = surface_period(s.length/s.width)
+    let i = x.to_u64()
+    let j = y.to_u64()
+    let band = (i+j) % (2*k)
+    let step = band % k
+    if band < k {
+        let id = j*n + (i+n-step) % n
+        return layout_rect(s,mm,id,(0.5-frac(y))*s.width,(step.to_f64()+frac(x))*s.width-0.5*s.length,s.width,s.length)
+    }
+    let id = ((j+n-step) % n)*n + i
+    layout_rect(s,mm,id,(frac(x)-0.5)*s.width,(step.to_f64()+frac(y))*s.width-0.5*s.length,s.width,s.length)
+}
+
+// 45-degree mitres. Length is the vertical run, width the horizontal
+// intercept pitch. Rotate (rather than shear) the texture into the cut.
+priv fn layout_chevron(s: LayoutSettings, mm: f64, u: f64, y: f64, n: u64) -> LayoutPoint {
+    let row = y.to_u64()
+    let sign = if row % 2 == 0 { 1.0 } else { -1.0 }
+    let dy = (frac(y)-0.5)*s.length
+    let x = frac(u-sign*dy/mm)*n.to_f64()
+    let intercept = (frac(x)-0.5)*s.width
+    let across = intercept/std.f64.sqrt(2.0)
+    let along = (2.0*dy + sign*intercept)/std.f64.sqrt(2.0)
+    let edge = std.f64.minimum((0.5*s.width-std.f64.abs(intercept))/std.f64.sqrt(2.0),0.5*s.length-std.f64.abs(dy))
+    layout_finish(s,mm,row*n+x.to_u64(),across,along,edge)
+}
+
+// Staggered point-up hexagons: |x| <= 1/2 and 2|x|+3|y| <= 2 in
+// pitch units. Normalize the sloping plane in mm for a uniform joint.
+priv fn layout_hexagon(s: LayoutSettings, mm: f64, u: f64, y: f64, n: u64, rows: u64) -> LayoutPoint {
+    let row = y.to_u64()
+    let x = frac(u-0.5*(row%2).to_f64()/n.to_f64())*n.to_f64()
+    let dx = frac(x)-0.5
+    let dy = frac(y)-0.5
+    if 2.0*std.f64.abs(dx)+3.0*std.f64.abs(dy) > 2.0 {
+        row = if dy > 0.0 { (row+1)%rows } else { (row+rows-1)%rows }
+        dy = if dy > 0.0 { dy-1.0 } else { dy+1.0 }
+        x = frac(u-0.5*(row%2).to_f64()/n.to_f64())*n.to_f64()
+        dx = frac(x)-0.5
+    }
+    let slope = std.f64.sqrt(4.0/(s.width*s.width) + 9.0/(s.length*s.length))
+    let edge = std.f64.minimum((0.5-std.f64.abs(dx))*s.width,(2.0-2.0*std.f64.abs(dx)-3.0*std.f64.abs(dy))/slope)
+    layout_finish(s,mm,row*n+x.to_u64(),dx*s.width,dy*s.length,edge)
+}
+
+priv fn layout_point(s: LayoutSettings, mm: f64, u: f64, v: f64) -> LayoutPoint {
+    let columns = surface_period(mm/s.width)
+    let rows = surface_period(mm/s.length)
+    let x = frac(u)*columns.to_f64()
+    let y = frac(v)*rows.to_f64()
+    if s.pattern == "random_plank" { return layout_plank(s,mm,x,v) }
+    if s.pattern == "herringbone" { return layout_herringbone(s,mm,x,frac(v)*columns.to_f64(),columns) }
+    if s.pattern == "chevron" { return layout_chevron(s,mm,u,y,columns) }
+    if s.pattern == "hexagon" { return layout_hexagon(s,mm,u,y,columns,rows) }
+    if y.to_u64() % 2 == 1 && (s.pattern == "offset" || s.pattern == "brick_bond") {
+        let shift = if s.pattern == "offset" { 0.25 } else { 0.5 }
+        x = frac(u-shift/columns.to_f64())*columns.to_f64()
+    }
+    let id = y.to_u64()*columns + x.to_u64()
+    // Alternate full tesserae with four independently keyed smaller ones.
+    if s.pattern == "mosaic" && (x.to_u64()+y.to_u64())%2 == 1 {
+        let a = 2.0*frac(x)
+        let b = 2.0*frac(y)
+        let sub = columns*rows + 4*id + 2*b.to_u64() + a.to_u64()
+        return layout_rect(s,mm,sub,(frac(a)-0.5)*0.5*s.width,(frac(b)-0.5)*0.5*s.length,0.5*s.width,0.5*s.length)
+    }
+    layout_rect(s,mm,id,(frac(x)-0.5)*s.width,(frac(y)-0.5)*s.length,s.width,s.length)
+}

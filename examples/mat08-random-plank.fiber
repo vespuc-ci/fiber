@@ -1,0 +1,9 @@
+family = oak
+tile_mm = 900
+layout = random_plank
+piece_width_mm = 90
+piece_length_mm = 450
+joint_mm = 2
+piece_variation = 0.7
+layout_seed = 31
+joint_color = 493222

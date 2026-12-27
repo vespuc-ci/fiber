@@ -30,6 +30,8 @@ priv enum SurfaceKind { Wood, Plywood, Coated, Concrete, Bare, Marble, Granite, 
 priv struct FinishRecipe {
     kind: SurfaceKind,
     product: ProductSettings,
+    layout: LayoutSettings, joint_color: Color, joint_roughness: f64, extra: str,
+    scratch_key: u64, rust: f64, rust_seed: u64,
     family: str, detail: str, control: str, seed: u64, locked: bool, amount: f64,
     base: Color, tile_mm: f64, height_scale_mm: f64,
     grain_mm: f64, grain_flow: f64, scratch_density: f64, pore_depth_mm: f64,
@@ -55,6 +57,10 @@ priv fn structure_field(id: str, unit: str, value: str, lo: f64, hi: f64) -> Sur
 }
 
 priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
+    resolve_finish(source,true)?
+}
+
+priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { Invalid } {
     let parsed = assignments(source, [], 0, "family = walnut")?
     let family = parsed.values.lookup("family") ?? ""
     let (kind, detail, control, tint): (SurfaceKind, str, str, str) = match family {
@@ -171,6 +177,20 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
         fields.push(SurfaceField { id: "micrograin_depth_mm", unit: "mm", default_value: if metal || plastic { "0.01" } else { "0.03" },
             bounds: [0.0,0.06], channels: ["height_mm", "normal"] })
     }
+    if extensions && (metal || family == "abs") {
+        if !metal { fields.push(structure_field("scratch_density","ratio","0",0.0,1.0)) }
+        let response: Vec<str> = ["base_color", "roughness", "height_mm", "normal"]
+        if metal { response.push("metallic") }
+        fields.push(SurfaceField { id: "scratch_seed", kind: "u64_or_auto", unit: "integer", default_value: "auto",
+            changes_mask: true, channels: response.clone() })
+        if metal {
+            fields.push(SurfaceField { id: "rust", unit: "ratio", default_value: "0", bounds: [0.0,1.0], changes_mask: true, channels: response.clone() })
+            fields.push(SurfaceField { id: "rust_seed", kind: "u64", unit: "integer", default_value: "73", changes_mask: true, channels: response })
+        }
+    }
+    if extensions && (kind is .Ceramic || kind is .Wood) {
+        for f in layout_fields() { fields.push(f.clone()) }
+    }
     let allowed: Vec<str> = ["family"]
     for f in fields { allowed.push(f.id.clone()) }
     for key in parsed.values.keys_view() {
@@ -179,11 +199,16 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
     let full = "family = $family\n"
     let numbers: Map<str, f64> = Map.new()
     let seed: u64 = 0
+    let layout_seed: u64 = 0
+    let scratch_seed: Option<u64> = .None
+    let rust_seed: u64 = 0
+    let pattern = parsed.values.lookup("layout") ?? "none"
     let grain_seed: Option<u64> = .None
     let locked = false
     let vertical = false
     let quarter = false
     let base = Color { r: 0.0, g: 0.0, b: 0.0 }
+    let joint_color = base
     for f in mut fields {
         let raw = parsed.values.lookup(f.id) ?? f.default_value.clone()
         if f.kind == "number" {
@@ -201,19 +226,26 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
                 let value = integer(f.id,raw) catch {
                     Invalid { diagnostic, .. } => fail problem(diagnostic.code, (f.id.clone(),raw), diagnostic.rule, [f.default_value.clone()])
                 }
-                if f.id == "seed" { seed = value } else { grain_seed = .Some(value) }
+                if f.id == "seed" { seed = value }
+                else if f.id == "layout_seed" { layout_seed = value }
+                else if f.id == "scratch_seed" { scratch_seed = .Some(value) }
+                else if f.id == "rust_seed" { rust_seed = value }
+                else { grain_seed = .Some(value) }
             }
-        } else if f.id == "color" {
+        } else if f.kind == "RRGGBB" {
             let hex = if raw.starts_with("#") { raw[1..raw.len()].clone() } else { raw.clone() }
-            base = color(f.id,hex) catch {
+            let dye = color(f.id,hex) catch {
                 Invalid { .. } => fail problem("E_COLOR", (f.id.clone(),raw), "expected six sRGB hex digits", [f.default_value.clone()])
             }
+            if f.id == "color" { base = dye } else { joint_color = dye }
         } else if !f.choices.contains(raw) {
             fail problem("E_VALUE", (f.id.clone(),raw), "choose one of the listed values", f.choices.clone())
         } else if f.id == "mask_locked" { locked = raw == "true" }
         else if f.id == "brush_direction" { vertical = raw == "vertical" }
         else if f.id == "cut" { quarter = raw == "quarter" }
-        full.push("${f.id} = $raw\n")
+        if pattern == "none" && placement_field(f.id) && f.id != "layout" {
+            if parsed.values.contains(f.id) { fail problem("E_VALUE", (f.id.clone(),raw), "choose a layout first", ["layout = grid"]) }
+        } else { full.push("${f.id} = $raw\n") }
         f.effective = raw
     }
     if full.len() > 65536 { fail problem("E_INPUT", ("bytes", "${full.len()}"), "expanded recipe exceeds 65536 bytes", []) }
@@ -223,7 +255,17 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
         _ => if detail == "cells" || detail == "pores" { 1.25 } else { 0.4 },
     }
     let amount = numbers.lookup(control) ?? 0.0
+    let rust = numbers.lookup("rust") ?? 0.0
+    let scratch_density = numbers.lookup("scratch_density") ?? 0.0
+    if rust > 0.0 && scratch_density == 0.0 {
+        fail problem("E_VALUE", ("rust","$rust"), "rust requires exposed steel; increase scratch_density or disable rust", ["0"])
+    }
+    let extra = if pattern != "none" { "joint" } else if rust > 0.0 { "rust" }
+        else if family == "abs" && scratch_density > 0.0 { "scratches" } else { "" }
     FinishRecipe { kind, family, detail, control, seed, locked, base, height_scale_mm: scale, vertical, product: product_settings(numbers),
+        layout: placement(pattern,numbers,layout_seed,parsed.values.lookup("layout_direction") == .Some("horizontal"))?,
+        joint_color, joint_roughness: numbers.lookup("joint_roughness") ?? 0.0,
+        extra, rust, rust_seed, scratch_key: scratch_seed ?? seed,
         mortar_mm: numbers.lookup("mortar_mm") ?? 0.0, aggregate_mm: numbers.lookup("aggregate_mm") ?? 0.0,
         body_mm: numbers.lookup("body_mm") ?? 0.0, frost_mm: numbers.lookup("frost_mm") ?? 0.0,
         fiber_mm: numbers.lookup("fiber_mm") ?? 0.0,
@@ -234,7 +276,7 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
         tile_mm: numbers.lookup("tile_mm") ?? 0.0, amount,
         grain_mm: numbers.lookup("grain_mm") ?? 0.0, grain_flow: numbers.lookup("grain_flow") ?? 0.0,
         knot_mm: numbers.lookup("knot_mm") ?? 0.0, quarter, ply_mm: numbers.lookup("ply_mm") ?? 0.0,
-        scratch_density: numbers.lookup("scratch_density") ?? 0.0, pore_depth_mm: numbers.lookup("pore_depth_mm") ?? 0.0,
+        scratch_density, pore_depth_mm: numbers.lookup("pore_depth_mm") ?? 0.0,
         micrograin: numbers.lookup("micrograin") ?? 0.0, micrograin_mm: numbers.lookup("micrograin_mm") ?? 0.0,
         micrograin_depth_mm: numbers.lookup("micrograin_depth_mm") ?? 0.0, micrograin_key: grain_seed ?? (seed ^ 0x6d6963726f),
         fields, local: parsed.literals, full }
@@ -277,7 +319,10 @@ priv fn material_layer(r: FinishRecipe, id: str, mask: str, invert: bool, primar
     let channels: Vec<str> = []
     for f in r.fields {
         if f.channels.is_empty() { continue }
-        let belongs = if f.id == "color" || f.id == r.control { id == r.control }
+        let belongs = if placement_field(f.id) { id == "joint" }
+            else if f.id.starts_with("scratch_") { id == "scratches" }
+            else if f.id == "rust" || f.id == "rust_seed" { id == "rust" }
+            else if f.id == "color" || f.id == r.control { id == r.control }
             else if f.id.starts_with("micrograin") { id == "micrograin" } else { id == r.detail }
         if !belongs { continue }
         fields.push(f.id.clone())
@@ -308,14 +353,29 @@ priv fn surface_plan(r: FinishRecipe, source: str, n: u64, baked: bool) -> Surfa
         stack.push(material_layer(r,"micrograin","micrograin.png",false,"micrograin_seed"))
         maps.push(Layer { role: "mask", file: "micrograin.png", purpose: "coverage", pixels: n, repeat_mm: mm, compose: "authoring_only" })
     }
+    if !r.extra.is_empty() {
+        let file = "${r.extra}.png"
+        if r.extra == "joint" {
+            stack[1].mask = file.clone()
+            stack[1].invert = true
+        }
+        let primary = match r.extra { "joint" => "layout", "rust" => "rust", _ => "scratch_density" }
+        stack.push(material_layer(r,r.extra,file,false,primary))
+        maps.push(Layer { role: "mask", file, purpose: "coverage", pixels: n, repeat_mm: mm, compose: "authoring_only" })
+    }
     SurfacePlan { version: VERSION, family: r.family.clone(), seed: "${r.seed}", finish: r.amount, tile_mm: mm,
         height_scale_mm: r.height_scale_mm, fields: r.fields.clone(), pixels: n, baked, revision: surface_revision(source)?, material_layers: stack, layers: maps }
 }
 
-@derive(Copy)
-priv struct SurfacePoint { mask: f64, dye: Color, roughness: f64, metallic: f64, height_mm: f64, grain_mask: f64 = 0.0 }
+priv struct SurfacePoint { mask: f64, dye: Color, roughness: f64, metallic: f64, height_mm: f64, grain_mask: f64 = 0.0, extra_mask: f64 = 0.0 }
 
 priv fn sample_surface(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    if r.layout.pattern != "none" { return composed_point(r,u,v) }
+    if r.extra == "scratches" { return scratched_abs(product_point(r,u,v),r.scratch_key,r.tile_mm,r.scratch_density,u,v) }
+    substrate_point(r,u,v)
+}
+
+priv fn substrate_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
     match r.kind {
         .Wood => wood_point(r,u,v),
         .Plywood => plywood_point(r,u,v),
@@ -340,6 +400,7 @@ priv fn sample_surface(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
 priv fn surface_rows(r: FinishRecipe, n: u64) -> Vec<Vec<u8>> {
     let mask = std.bytes.Bytes.with_capacity(n*(n+1))
     let grain = std.bytes.Bytes.new()
+    let extra = std.bytes.Bytes.new()
     let rgb = std.bytes.Bytes.with_capacity(n*(3*n+1))
     let rough = std.bytes.Bytes.with_capacity(n*(n+1))
     let metallic = std.bytes.Bytes.with_capacity(n*(n+1))
@@ -348,6 +409,7 @@ priv fn surface_rows(r: FinishRecipe, n: u64) -> Vec<Vec<u8>> {
     for y in 0..n {
         mask.push_byte(0)
         if r.micrograin > 0.0 { grain.push_byte(0) }
+        if !r.extra.is_empty() { extra.push_byte(0) }
         rgb.push_byte(0)
         rough.push_byte(0)
         metallic.push_byte(0)
@@ -360,6 +422,7 @@ priv fn surface_rows(r: FinishRecipe, n: u64) -> Vec<Vec<u8>> {
                 let p = sample_surface(r,u,v)
                 total.mask += p.mask
                 total.grain_mask += p.grain_mask
+                total.extra_mask += p.extra_mask
                 total.dye.r += p.dye.r
                 total.dye.g += p.dye.g
                 total.dye.b += p.dye.b
@@ -369,6 +432,7 @@ priv fn surface_rows(r: FinishRecipe, n: u64) -> Vec<Vec<u8>> {
             }
             mask.push_byte(quantize(total.mask*0.25))
             if r.micrograin > 0.0 { grain.push_byte(quantize(total.grain_mask*0.25)) }
+            if !r.extra.is_empty() { extra.push_byte(quantize(total.extra_mask*0.25)) }
             rgb.push_byte(srgb(total.dye.r*0.25))
             rgb.push_byte(srgb(total.dye.g*0.25))
             rgb.push_byte(srgb(total.dye.b*0.25))
@@ -389,6 +453,7 @@ priv fn surface_rows(r: FinishRecipe, n: u64) -> Vec<Vec<u8>> {
         std.bytes.Bytes.into_vec(move rough), std.bytes.Bytes.into_vec(move metallic),
         std.bytes.Bytes.into_vec(move disp), std.bytes.Bytes.into_vec(move normal)]
     if r.micrograin > 0.0 { rows.push(std.bytes.Bytes.into_vec(move grain)) }
+    if !r.extra.is_empty() { rows.push(std.bytes.Bytes.into_vec(move extra)) }
     rows
 }
 
@@ -414,6 +479,11 @@ priv fn surface_command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Inva
         let source = source_text(std.path.join(dir,"source.fiber"))?
         let r = finish_recipe(source)?
         let plan = surface_plan(r,source,saved.pixels,true)?
+        // Pre-layout and pre-wear plans must match the exact earlier inventory.
+        if std.json.encode(plan) != raw && (r.kind is .Wood || r.kind is .Ceramic || r.kind is .Coated || r.family == "abs") {
+            r = resolve_finish(source,false)?
+            plan = surface_plan(r,source,saved.pixels,true)?
+        }
         // Earlier six-map bakes predate channel metadata and grain defaults.
         // Reconstruct that exact pair of files, never trust saved layer paths.
         let full = r.full.clone()

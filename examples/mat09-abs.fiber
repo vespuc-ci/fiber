@@ -1,0 +1,4 @@
+family = abs
+seed = 42
+tile_mm = 100
+scratch_density = 0.8
