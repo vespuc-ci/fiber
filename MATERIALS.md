@@ -79,6 +79,29 @@ Each name below is a complete starting recipe: use `family = oak` in a file or `
 
 `varnish` on wood and `polish` on metal and stone change roughness, not placement. On oak and pine, `seed` places the knot, `knot_mm=0` removes it, and `cut` selects `flat` or `quarter`. Bare metals have full metallic coverage. Their directional marks affect relief and roughness, not a separate optical anisotropy channel. `color` changes the metal tint or stone base without moving the pattern. Use `painted_metal` for a coating over exposed steel.
 
+## Masonry, ceramics, glass and paper
+
+Each name below works as `family = NAME` or with `generate`. The square repeat is 100 mm by default except for brick (240 mm). Increase the pixel count or reduce `tile_mm` to resolve finer detail.
+
+| Surface | Structure | Finish |
+| --- | --- | --- |
+| `mineral` (concrete) | `pore_depth_mm` changes relief without moving pores | `polish` |
+| `brick` | `mortar_mm` sets the joint width in a staggered repeat | `polish` |
+| `plaster`, `asphalt` | `aggregate_mm` sets grain scale | `polish` |
+| `porcelain`, `glazed_ceramic`, `terracotta` | `body_mm` sets fired grain size | `glaze` changes roughness over the same grain and pits |
+| `paper`, `cardboard`, `kraft` | `fiber_mm` sets approximate strand length | `coating` reduces roughness; `color` only tints the sheet |
+| `glass` | `frost_mm` sets etch spacing | `polish=1` is clear; lower values expose frosting |
+
+```sh
+work=$(mktemp -d out/glass.XXXXXX)
+./out/csfiber generate glass "$work/clear" 512
+./out/csfiber generate glass "$work/frosted" 512 --set polish=0.15 --set frost_mm=0.8
+./out/csfiber generate glass "$work/tinted" 512 --set color=97C5AE --set thickness_mm=8
+./out/csfiber surface quality "$work/tinted"
+```
+
+All three glass bakes supply an sRGB tint, roughness, zero metallic, height and normal maps. `frost.png` is an authoring mask, not opacity. At full polish the mask remains available but the relief is flat. Read `transmission` (default 1), `ior` (1.52, dimensionless) and `thickness_mm` (6 mm unless overridden) from `recipe.fiber` or the manifest's `fields[].effective`. These constants do not change the PNGs. Set transmission and IOR on a refractive shader and supply the pane thickness in the target application. Use the tint for transmission, not opaque paint. Fiber does not simulate refraction or distance-dependent absorption.
+
 ## Recolor painted metal
 
 This changes the paint without moving the scratches. Run from the repository root after [building Fiber](README.md#build). The example uses `jq` to read JSON.

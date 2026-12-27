@@ -1,0 +1,40 @@
+namespace fiber
+
+// Finite pulp strands: wrap site identities, not distances to the strand.
+// Centre jitter and half-length together fit inside one neighbouring cell.
+priv fn pulp(seed: u64, u: f64, v: f64, n: u64, width: f64) -> f64 {
+    let x = (1.0 + u)*n.to_f64()
+    let y = (1.0 + v)*n.to_f64()
+    let cover = 0.0
+    for j in (y.to_u64()-1)..=(y.to_u64()+1) {
+        for i in (x.to_u64()-1)..=(x.to_u64()+1) {
+            let id = (j%n)*16384 + i%n
+            let dx = x - i.to_f64() - 0.5 - 0.36*jitter(seed ^ 853,id)
+            let dy = y - j.to_f64() - 0.5 - 0.36*jitter(seed ^ 857,id)
+            if dx*dx + dy*dy > 0.40 { continue }
+            let slope = jitter(seed ^ 859,id)
+            let cross = jitter(seed ^ 863,id) > 0.3
+            let along = if cross { dy + slope*dx } else { dx + slope*dy }
+            let across = if cross { dx - slope*dy } else { dy - slope*dx }
+            let d = (3.4*along*along + across*across/(width*width))/(1.0 + slope*slope)
+            cover = std.f64.maximum(cover,smooth(std.f64.clamp(1.0-d,0.0,1.0)))
+        }
+    }
+    cover
+}
+
+priv fn paper_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let board = r.family == "cardboard"
+    let cells = r.tile_mm/r.fiber_mm
+    let fleck = pulp(r.seed,u,v,surface_period(cells),if board { 0.13 } else { 0.08 })
+    let fine = pulp(r.seed ^ 877,v,u,surface_period(1.7*cells),0.105)
+    let fiber = fleck + (1.0-fleck)*fine*0.65
+    let formation = surface_field(r.seed ^ 881,u,v,r.tile_mm/5.0,field)
+    let (tooth,relief) = micrograin(r.seed ^ 883,u,v,r.tile_mm/0.32,0.009,field)
+    let contrast = match r.family { "paper" => 0.32, "kraft" => 1.0, _ => 0.75 }
+    let tone = 0.99 + contrast*(0.09*formation + 0.09*tooth - 0.34*fleck + 0.17*fine)
+    let dye = Color { r: r.base.r*tone, g: r.base.g*tone, b: r.base.b*tone }
+    let bulk = if board { 0.04 } else { 0.012 }
+    SurfacePoint { mask: fiber, dye, metallic: 0.0, roughness: 0.78 + 0.12*fiber + 0.07*tooth - 0.48*r.amount,
+        height_mm: 0.06 + bulk*formation + relief + 0.042*contrast*fiber }
+}
