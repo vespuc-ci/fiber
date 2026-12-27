@@ -1,0 +1,66 @@
+namespace fiber
+
+@derive(std.Json)
+priv struct Delivery {
+    width: u64 = 512, height: u64 = 512, target: str = "native", channels: Vec<str> = []
+}
+
+priv fn delivery(args: Vec<str>, start: u64) -> Delivery fails { Invalid } {
+    let out = Delivery {}
+    let i = start
+    if i < args.len() && !args[i].starts_with("--") {
+        let dims = args[i].split("x")
+        if dims.len() != 1 && dims.len() != 2 { fail usage(args) }
+        out.width = integer("SIZE",dims[0])?
+        out.height = if dims.len() == 2 { integer("SIZE",dims[1])? } else { out.width }
+        i += 1
+    }
+    let has_target = false
+    while i < args.len() {
+        if i+1 >= args.len() || args[i+1].is_empty() { fail usage(args) }
+        let value = args[i+1]
+        if args[i] == "--channels" && out.channels.is_empty() {
+            for id in value.split(",") {
+                if id.is_empty() || out.channels.contains(id) { fail usage(args) }
+                out.channels.push(id.clone())
+            }
+        } else if args[i] == "--target" && !has_target {
+            out.target = value.clone()
+            has_target = true
+        } else { fail usage(args) }
+        i += 2
+    }
+    out
+}
+
+priv fn select_maps(mut plan: SurfacePlan, out: Delivery) -> Vec<Layer> fails { Invalid } {
+    if out.width != plan.pixels { fail bad_manifest("delivery") }
+    if out.height < 128 || out.height > 8192 { fail size_error(out.height,128,8192,"recipe","","expected height 128..8192 pixels",[]) }
+    if out.channels.is_empty() && out.width == out.height && out.width <= 2048 && out.target == "native" { return plan.layers.clone() }
+    let available: Vec<str> = []
+    let selected: Vec<Layer> = []
+    for layer in plan.layers {
+        let id = layer.file.replace(".png","")
+        available.push(id.clone())
+        if out.channels.is_empty() || out.channels.contains(id) { selected.push(layer.clone()) }
+    }
+    for id in out.channels {
+        if !available.contains(id) {
+            fail problem("E_CHANNEL",("channels",id.clone()),"no such texture for this material; constants stay in fields",available)
+        }
+    }
+    if !out.channels.is_empty() && selected.len() != out.channels.len() { fail bad_manifest("channels") }
+    plan.layers = selected.clone()
+    target_layers(mut plan,out.target)?
+    for layer in mut plan.material_layers {
+        if !out.channels.is_empty() && !out.channels.contains(layer.mask.replace(".png","")) { layer.mask = "" }
+    }
+    plan.delivery = .Some(out.clone())
+    plan.schema = "fiber/surface/2"
+    selected
+}
+
+priv fn output_height(plan: SurfacePlan) -> u64 {
+    if plan.delivery is .Some(out) { return out.height }
+    plan.pixels
+}

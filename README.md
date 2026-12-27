@@ -61,4 +61,4 @@ Only `albedo.png` changes. The other nine maps stay identical.
 
 For other materials, start with [painted metal](MATERIALS.md#recolor-painted-metal). For cloth, try `./out/csfiber schema examples/linen.fiber --field threads --json` to see one field’s value, origin and limits.
 
-[Map hookup](MATERIALS.md#connect-the-maps) · [Examples](examples/) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+[Selective and 8K surface exports](MATERIALS.md#export-surface-channels) · [Map hookup](MATERIALS.md#connect-the-maps) · [Examples](examples/) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)

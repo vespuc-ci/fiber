@@ -277,7 +277,11 @@ priv fn generate(args: Vec<str>, params: Vec<Parameter>) -> str needs { std.sys.
     let cloth = info.kind == "cloth"
     let n: u64 = if cloth { 1024 } else { 512 }
     let i: u64 = 3
-    if i < args.len() && !args[i].starts_with("--") { n = integer("SIZE", args[i])?; i += 1 }
+    let output: Vec<str> = []
+    if i < args.len() && !args[i].starts_with("--") {
+        if cloth { n = integer("SIZE", args[i])? } else { output.push(args[i].clone()) }
+        i += 1
+    }
     let settings: Vec<str> = []
     let variations: Vec<str> = []
     let profile = ""
@@ -285,7 +289,10 @@ priv fn generate(args: Vec<str>, params: Vec<Parameter>) -> str needs { std.sys.
         if i+1 >= args.len() { fail usage(args) }
         let value = args[i+1]
         if args[i] == "--set" { settings.push(value.clone()) }
-        else if args[i] == "--vary" || args[i] == "--count" || args[i] == "--variation-seed" {
+        else if !cloth && (args[i] == "--channels" || args[i] == "--target") {
+            output.push(args[i].clone())
+            output.push(value.clone())
+        } else if args[i] == "--vary" || args[i] == "--count" || args[i] == "--variation-seed" {
             if !cloth { fail problem("E_VARY", (args[i].clone(), value.clone()), "batches require a cloth material", fabrics()) }
             variations.push(args[i].clone())
             variations.push(value.clone())
@@ -296,7 +303,7 @@ priv fn generate(args: Vec<str>, params: Vec<Parameter>) -> str needs { std.sys.
         i += 2
     }
     let source = direct_source(info, settings)?
-    if !cloth { return surface_output(source, n, true, args[2])? }
+    if !cloth { return surface_output(source, delivery(output,0)?, true, args[2])? }
     let doc = document("", source, params)?
     if !variations.is_empty() {
         let opts = variation_options(variations, params, n)?

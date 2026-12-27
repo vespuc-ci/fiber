@@ -33,8 +33,10 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
         std.sys.Stdio.write_out("Profiles apply to cloth only. Numeric fields override named settings. Edit source.fiber; replay recipe.fiber at the same size and profile with bake (cloth) or surface bake.\n")?
         std.sys.Stdio.write_out("Cloth batches: append --vary KEY=MIN:MAX [--vary ...] [--count 1..24] [--variation-seed N] to generate. See schema --json, inspection.vary. Use --set seed=N for the material.\n")?
         std.sys.Stdio.write_out("  csfiber surface check RECIPE [SIZE]\n  csfiber surface bake RECIPE NEW_DIR [SIZE]\n  csfiber surface quality BAKE_DIR\n  csfiber surface edit RECIPE --revision REV --scope recipe --field ID --value VALUE\n")?
+        std.sys.Stdio.write_out("Surface check/bake and generate (surfaces only): [--channels normal,height,...] [--target native|blender|gltf|unreal|unity]\n")?
+        std.sys.Stdio.write_out("Use native surface check layer filenames without .png, including named masks. Omit --channels for all. Select roughness and metallic together for glTF packing.\n")?
         std.sys.Stdio.write_out("One-line surfaces and example edits:\n  family = walnut          --field varnish --value 0.85\n  family = painted_metal   --field color --value B54732\n  family = mineral         --field pore_depth_mm --value 0.75\n")?
-        std.sys.Stdio.write_out("surface check returns revision, fields and material_layers. Mask locked by default. SIZE 128..2048, default 512.\n")?
+        std.sys.Stdio.write_out("surface check returns revision, fields and material_layers. Mask locked by default. SIZE N or WxH, 128..8192 per axis, default 512.\n")?
         std.sys.Stdio.write_out("  csfiber edit RECIPE --revision REV --scope recipe|variant [--variant NAME] --field ID --value VALUE\n")?
         let spec = inspection_spec(parameters())
         for command in spec.commands { std.sys.Stdio.write_out("  csfiber $command\n")? }

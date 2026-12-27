@@ -1,0 +1,110 @@
+namespace fiber
+
+// Indices refer to the selected native inventory. A missing map is never synthesized.
+@derive(Copy)
+priv struct TargetMaps { rough: u64, metal: u64, normal: u64, pack: bool }
+
+priv fn target_maps(target: str, layers: Vec<Layer>) -> TargetMaps fails { Invalid } {
+    let choices: Vec<str> = ["native", "blender", "unreal", "unity", "gltf"]
+    if !choices.contains(target) {
+        fail problem("E_TARGET", ("target",target.clone()), "unknown texture target", choices)
+    }
+    let n = layers.len()
+    let maps = TargetMaps { rough: n, metal: n, normal: n, pack: false }
+    for i in 0..n {
+        match layers[i].file {
+            "roughness.png" => { maps.rough = i },
+            "metallic.png" => { maps.metal = i },
+            "normal.png" => { maps.normal = i },
+            _ => {}
+        }
+    }
+    maps.pack = target == "gltf" && maps.rough < n && maps.metal < n
+    maps
+}
+
+priv fn target_layers(mut plan: SurfacePlan, target: str) fails { Invalid } {
+    let maps = target_maps(target,plan.layers)?
+    let n = plan.layers.len()
+    if target == "unreal" && maps.normal < n {
+        plan.layers[maps.normal].compose = "tangent_directx_y_minus"
+    }
+    // Unity custom Shader Graph: standalone smoothness, not an HDRP mask map.
+    if target == "unity" && maps.rough < n {
+        plan.layers[maps.rough].file = "smoothness.png"
+        plan.layers[maps.rough].purpose = "smoothness"
+    }
+    if maps.pack {
+        plan.layers[maps.rough].file = "metallic_roughness.png"
+        plan.layers[maps.rough].purpose = "metallic_roughness"
+        plan.layers[maps.rough].compose = "r_unused_g_roughness_b_metallic"
+        let packed: Vec<Layer> = []
+        for i in 0..n {
+            if i != maps.metal { packed.push(plan.layers[i].clone()) }
+        }
+        plan.layers = packed
+    } else if target == "gltf" {
+        // A single selected scalar is an unpacked source, not a glTF texture slot.
+        if maps.rough < n { plan.layers[maps.rough].compose = "unpacked" }
+        if maps.metal < n { plan.layers[maps.metal].compose = "unpacked" }
+    }
+}
+
+priv fn target_scanlines(data: Vec<u8>, stride: u64, height: u64) fails { Invalid } {
+    if data.len() != stride*height { fail bad_manifest("target row size") }
+    for y in 0..height {
+        if data[y*stride] != 0 { fail bad_manifest("target row filter") }
+    }
+}
+
+priv fn invert_samples(mut data: Vec<u8>, width: u64, height: u64, channels: u64, component: u64) fails { Invalid } {
+    let stride = 1 + width*channels
+    target_scanlines(data,stride,height)?
+    for y in 0..height {
+        let start = y*stride + 1 + component
+        for x in 0..width {
+            let i = start + x*channels
+            data[i] = 255 - data[i]
+        }
+    }
+}
+
+priv fn metallic_roughness(rough: Vec<u8>, metal: Vec<u8>, width: u64, height: u64) -> Vec<u8> fails { Invalid } {
+    let stride = width + 1
+    target_scanlines(rough,stride,height)?
+    target_scanlines(metal,stride,height)?
+    let rgb = std.bytes.Bytes.with_capacity((1 + width*3)*height)
+    for y in 0..height {
+        rgb.push_byte(0)
+        for x in 0..width {
+            let i = y*stride + 1 + x
+            rgb.push_byte(255)
+            rgb.push_byte(rough[i])
+            rgb.push_byte(metal[i])
+        }
+    }
+    std.bytes.Bytes.into_vec(move rgb)
+}
+
+priv fn target_rows(mut rows: Vec<Vec<u8>>, target: str, layers: Vec<Layer>, width: u64, height: u64) fails { Invalid } {
+    let maps = target_maps(target,layers)?
+    let n = layers.len()
+    if rows.len() != n { fail bad_manifest("target rows") }
+    if target == "unreal" && maps.normal < n {
+        invert_samples(mut rows[maps.normal],width,height,3,1)?
+    }
+    if target == "unity" && maps.rough < n {
+        invert_samples(mut rows[maps.rough],width,height,1,0)?
+    }
+    if maps.pack {
+        let rgb = metallic_roughness(rows[maps.rough],rows[maps.metal],width,height)?
+        rows[maps.rough] = move rgb
+        let packed: Vec<Vec<u8>> = []
+        for i in 0..n {
+            if i != maps.metal {
+                packed.push(rows.replace(i,[]) catch { std.NotFound { .. } => fail bad_manifest(layers[i].file) })
+            }
+        }
+        rows = packed
+    }
+}

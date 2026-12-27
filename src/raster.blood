@@ -1,0 +1,83 @@
+namespace fiber
+
+// Keep only requested planes. Normals need quantized relief, not a height PNG.
+priv fn export_rows(r: FinishRecipe, plan: SurfacePlan, native: Vec<Layer>) -> Vec<Vec<u8>> fails { Invalid } {
+    let n = plan.pixels
+    let h = output_height(plan)
+    let files: Vec<str> = []
+    for layer in native { files.push(layer.file.clone()) }
+    let want_mask = files.contains("${r.detail}.png")
+    let mask = std.bytes.Bytes.with_capacity(if want_mask { h*(1*n+1) } else { 0 })
+    let want_rgb = files.contains("albedo.png")
+    let rgb = std.bytes.Bytes.with_capacity(if want_rgb { h*(3*n+1) } else { 0 })
+    let want_rough = files.contains("roughness.png")
+    let rough = std.bytes.Bytes.with_capacity(if want_rough { h*(1*n+1) } else { 0 })
+    let want_metal = files.contains("metallic.png")
+    let metal = std.bytes.Bytes.with_capacity(if want_metal { h*(1*n+1) } else { 0 })
+    let want_disp = files.contains("height.png")
+    let disp = std.bytes.Bytes.with_capacity(if want_disp { h*(2*n+1) } else { 0 })
+    let want_normal = files.contains("normal.png")
+    let normal = std.bytes.Bytes.with_capacity(if want_normal { h*(3*n+1) } else { 0 })
+    let want_grain = files.contains("micrograin.png")
+    let grain = std.bytes.Bytes.with_capacity(if want_grain { h*(1*n+1) } else { 0 })
+    let want_extra = files.contains("${r.extra}.png")
+    let extra = std.bytes.Bytes.with_capacity(if want_extra { h*(1*n+1) } else { 0 })
+    let heights: Vec<u16> = Vec.with_capacity(if want_normal { h*n } else { 0 })
+    for y in 0..h {
+        if want_mask { mask.push_byte(0) }
+        if want_rgb { rgb.push_byte(0) }
+        if want_rough { rough.push_byte(0) }
+        if want_metal { metal.push_byte(0) }
+        if want_disp { disp.push_byte(0) }
+        if want_grain { grain.push_byte(0) }
+        if want_extra { extra.push_byte(0) }
+        for x in 0..n {
+            let total = SurfacePoint { mask: 0.0, dye: Color { r: 0.0, g: 0.0, b: 0.0 }, roughness: 0.0, metallic: 0.0, height_mm: 0.0 }
+            for i in 0..4 {
+                let u = (x.to_f64()+0.25+0.5*(i%2).to_f64())/n.to_f64()
+                let v = (y.to_f64()+0.25+0.5*(i/2).to_f64())/h.to_f64()
+                let p = sample_surface(r,u,v)
+                total.mask += p.mask
+                total.grain_mask += p.grain_mask
+                total.extra_mask += p.extra_mask
+                total.dye.r += p.dye.r
+                total.dye.g += p.dye.g
+                total.dye.b += p.dye.b
+                total.roughness += p.roughness
+                total.metallic += p.metallic
+                total.height_mm += p.height_mm
+            }
+            if want_mask { mask.push_byte(quantize(total.mask*0.25)) }
+            if want_rgb { rgb.push_byte(srgb(total.dye.r*0.25)); rgb.push_byte(srgb(total.dye.g*0.25)); rgb.push_byte(srgb(total.dye.b*0.25)) }
+            if want_rough { rough.push_byte(quantize(total.roughness*0.25)) }
+            if want_metal { metal.push_byte(quantize(total.metallic*0.25)) }
+            if want_grain { grain.push_byte(quantize(total.grain_mask*0.25)) }
+            if want_extra { extra.push_byte(quantize(total.extra_mask*0.25)) }
+            if want_disp || want_normal {
+                let code = (std.f64.clamp(total.height_mm*0.25/r.height_scale_mm,0.0,1.0)*65535.0+0.5).to_u16()
+                if want_disp { disp.push_u16_be(code) }
+                if want_normal { heights.push(code) }
+            }
+        }
+    }
+    if want_normal {
+        let sx = r.height_scale_mm * n.to_f64() / (2.0 * r.tile_mm * 65535.0)
+        let sy = r.height_scale_mm * h.to_f64() / (2.0 * r.tile_mm * 65535.0)
+        for y in 0..h {
+            normal.push_byte(0)
+            for x in 0..n { write_normal(mut normal,heights.view_of(),n,h,x,y,sx,sy) }
+        }
+    }
+    // Same canonical order as surface_plan, independent of CLI argument order.
+    let rows: Vec<Vec<u8>> = []
+    if want_mask { rows.push(std.bytes.Bytes.into_vec(move mask)) }
+    if want_rgb { rows.push(std.bytes.Bytes.into_vec(move rgb)) }
+    if want_rough { rows.push(std.bytes.Bytes.into_vec(move rough)) }
+    if want_metal { rows.push(std.bytes.Bytes.into_vec(move metal)) }
+    if want_disp { rows.push(std.bytes.Bytes.into_vec(move disp)) }
+    if want_normal { rows.push(std.bytes.Bytes.into_vec(move normal)) }
+    if want_grain { rows.push(std.bytes.Bytes.into_vec(move grain)) }
+    if want_extra { rows.push(std.bytes.Bytes.into_vec(move extra)) }
+    if plan.delivery is .Some(out) { target_rows(mut rows,out.target,native,n,h)? }
+    rows
+}
