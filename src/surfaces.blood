@@ -5,7 +5,8 @@ namespace fiber
 priv struct SurfaceField {
     id: str, kind: str = "number", unit: str, default_value: str, effective: str = "",
     bounds: Vec<f64> = [], choices: Vec<str> = [], changes_mask: bool = false,
-    @std.Json(omit_empty) channels: Vec<str> = []
+    @std.Json(omit_empty) channels: Vec<str> = [],
+    @std.Json(omit_empty) origin: Option<Origin> = .None
 }
 
 @derive(std.Json)
@@ -18,7 +19,8 @@ priv struct SurfacePlan {
     schema: str = "fiber/surface/1", version: str, family: str, seed: str,
     finish: f64, pixels: u64, baked: bool, revision: str,
     tile_mm: f64, height_scale_mm: f64, fields: Vec<SurfaceField>,
-    material_layers: Vec<MaterialLayer>, layers: Vec<Layer>
+    material_layers: Vec<MaterialLayer>, layers: Vec<Layer>,
+    @std.Json(omit_empty) scope: str = ""
 }
 
 priv struct FinishRecipe {
@@ -29,6 +31,8 @@ priv struct FinishRecipe {
     fields: Vec<SurfaceField>, local: Map<str, Literal>, full: str
 }
 
+priv fn surface_families() -> Vec<str> { ["walnut", "painted_metal", "mineral"] }
+
 priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
     let parsed = assignments(source, [], 0, "family = walnut")?
     let family = parsed.values.lookup("family") ?? ""
@@ -36,7 +40,7 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
         "walnut" => ("grain", "varnish", "75452E"),
         "painted_metal" => ("scratches", "paint", "347397"),
         "mineral" => ("pores", "polish", "B8B2A6"),
-        _ => fail problem("E_FAMILY", ("family", family), "choose a surface family", ["walnut", "painted_metal", "mineral"]),
+        _ => fail problem("E_FAMILY", ("family", family), "choose a surface family", surface_families()),
     }
     let metal = family == "painted_metal"
     let structure: Vec<str> = ["base_color", "roughness", "height_mm", "normal"]
@@ -310,11 +314,26 @@ priv fn surface_command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Inva
     if (!render && args[0] != "check") || args.len() < required || args.len() > required+1 { fail usage(args) }
     let n: u64 = if args.len() == required { 512 } else { integer("SIZE",args[required])? }
     let source = source_text(args[1])?
+    surface_output(source, n, render, if render { args[2] } else { "" })?
+}
+
+priv fn surface_output(source: str, n: u64, render: bool, dir: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
     let r = finish_recipe(source)?
     let plan = surface_plan(r,source,n,render)?
+    // Source spans are for editing, not part of the saved map contract.
+    if !render {
+        plan.scope = "recipe"
+        for f in mut plan.fields {
+            let origin = Origin { scope: "default", name: r.family.clone(), key: f.id.clone(), value: f.effective.clone() }
+            if r.local.lookup(f.id) is .Some(literal) {
+                origin.scope = "recipe"
+                origin.span = literal.span
+            }
+            f.origin = .Some(origin)
+        }
+    }
     let json = std.json.encode(plan)
     if render {
-        let dir = args[2]
         std.sys.Fs.create_dir(dir)?
         let rows = surface_rows(r,n)
         for i in 0..plan.layers.len() {

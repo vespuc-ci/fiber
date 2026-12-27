@@ -18,9 +18,20 @@ priv fn usage(args: Vec<str>) -> Invalid {
     problem("E_USAGE", ("arguments", std.text.join(args, " ")), "see --help for command syntax", ["--help"])
 }
 
+priv fn cloth_profile(name: str) -> str fails { Invalid } {
+    if name != "standard" && name != "layered" {
+        fail problem("E_PROFILE", ("profile", name.clone()), "unknown profile", ["standard", "layered"])
+    }
+    name.clone()
+}
+
 priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Invalid, std.sys.IoError } {
     if args.is_empty() || args[0] == "--help" || args[0] == "-h" || (args.len() == 2 && args[1] == "--help") {
         std.sys.Stdio.write_out(HELP)?
+        std.sys.Stdio.write_out("Without a recipe:\n  csfiber list materials [--json]\n  csfiber describe MATERIAL [--field ID] [--json]\n  csfiber generate MATERIAL NEW_DIR [SIZE] [--set KEY=VALUE ...] [--profile standard|layered]\n")?
+        std.sys.Stdio.write_out("  csfiber generate walnut desk 512 --set finish=satin --set seed=83\n  csfiber generate linen napkin 512 --set coarseness=fine --set color=sage\n")?
+        std.sys.Stdio.write_out("Profiles apply to cloth only. Numeric fields override named settings. Edit source.fiber; replay recipe.fiber at the same size and profile with bake (cloth) or surface bake.\n")?
+        std.sys.Stdio.write_out("Cloth batches: append --vary KEY=MIN:MAX [--vary ...] [--count 1..24] [--variation-seed N] to generate. See schema --json, inspection.vary. Use --set seed=N for the material.\n")?
         std.sys.Stdio.write_out("  csfiber surface check RECIPE [SIZE]\n  csfiber surface bake RECIPE NEW_DIR [SIZE]\n  csfiber surface quality BAKE_DIR\n  csfiber surface edit RECIPE --revision REV --scope recipe --field ID --value VALUE\n")?
         std.sys.Stdio.write_out("One-line surfaces and example edits:\n  family = walnut          --field varnish --value 0.85\n  family = painted_metal   --field color --value B54732\n  family = mineral         --field pore_depth_mm --value 0.75\n")?
         std.sys.Stdio.write_out("surface check returns revision, fields and material_layers. Mask locked by default. SIZE 128..2048, default 512.\n")?
@@ -40,6 +51,11 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
         return
     }
     let params = parameters()
+    if args[0] == "generate" {
+        let result = generate(args, params)?
+        std.sys.Stdio.write_out("$result\n")?
+        return
+    }
     if args[0] == "edit" {
         let candidate = edit(args, params)?
         std.sys.Stdio.write_out("${std.json.encode(candidate)}\n")?
@@ -72,11 +88,8 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
         return
     }
     if end >= required + 2 && args[end - 2] == "--profile" {
-        profile = args[end - 1].clone()
+        profile = cloth_profile(args[end - 1])?
         end -= 2
-        if profile != "standard" && profile != "layered" {
-            fail problem("E_PROFILE", ("profile", profile), "unknown profile", ["standard", "layered"])
-        }
     }
     if (!render && !expand && args[0] != "check") || end < required || end > required + 1 { fail usage(args) }
     for i in 1..end { if args[i].starts_with("--") { fail usage(args) } }
@@ -87,9 +100,14 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
         return
     }
     let n: u64 = if end == required { 1024 } else { integer("SIZE", args[required])? }
+    let root = if render { args[2] } else { "" }
+    let json = cloth_output(doc, source, params, n, profile, render, root)?
+    std.sys.Stdio.write_out("$json\n")?
+}
+
+priv fn cloth_output(doc: Document, source: str, params: Vec<Parameter>, n: u64, profile: str, render: bool, root: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
     // Preflight every member before creating anything. No recipe or palette is reread.
     for e in doc.entries { check_size(recipe(e.fields, params)?, n, e.name)? }
-    let root = if render { args[2].clone() } else { "" }
     if render && doc.collection { std.sys.Fs.create_dir(root)? }
     let variants: Vec<Member> = []
     let audits: Vec<Audit> = []
@@ -120,7 +138,7 @@ priv fn execute(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { Inva
             std.sys.write_text(std.path.join(root, "manifest.json"), json)?
         }
     }
-    std.sys.Stdio.write_out("$json\n")?
+    json
 }
 
 priv fn manifest(r: Recipe, fields: Map<str, str>, n: u64, profile: str, render: bool) -> str {

@@ -41,6 +41,12 @@ priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std
         std.sys.Stdio.write_out("${std.json.encode(schema)}\n")?
         return
     }
+    if args[0] == "list" && end == 2 && args[1] == "materials" {
+        let names = material_names()
+        let result = if json { std.json.encode(Materials { version: VERSION, materials: names }) } else { std.text.join(names, "\n") }
+        std.sys.Stdio.write_out("$result\n")?
+        return
+    }
     if args[0] == "list" && (end == 2 || end == 3) && args[1] == "colors" {
         let names = if end == 3 { load_colors(args[2], mut refs)? } else { named_colors() }
         if json { std.sys.Stdio.write_out("${std.json.encode(names)}\n")? }
@@ -66,8 +72,16 @@ priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std
         std.sys.Stdio.write_out("$result\n")?
         return
     }
-    if args[0] != "describe" || end != 2 || args[1].starts_with("--") { fail usage(args) }
+    if args[0] != "describe" || (end != 2 && end != 4) || args[1].starts_with("--") { fail usage(args) }
+    if end == 4 && (args[2] != "--field" || args[3].is_empty() || args[3].starts_with("--")) { fail usage(args) }
     let name = args[1]
+    if material_names().contains(name) {
+        let id = if end == 4 { args[3] } else { "" }
+        let result = describe_material(name, id, params, json)?
+        std.sys.Stdio.write_out("$result\n")?
+        return
+    }
+    if end == 4 { fail problem("E_DESCRIBE", ("name", name.clone()), "choose a material", material_names()) }
     let entries = params.clone()
     for c in controls() { entries.push(c.clone()) }
     for c in color_parameters() { entries.push(c.clone()) }
@@ -78,8 +92,8 @@ priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std
             return
         }
     }
-    if !fabrics().contains(name) && !name.ends_with(".preset") {
-        fail problem("E_DESCRIBE", ("name", name.clone()), "expected a built-in, .preset file, control or parameter", ["linen", "threads"])
+    if !name.ends_with(".preset") {
+        fail problem("E_DESCRIBE", ("name", name.clone()), "expected a material, .preset file, control or parameter", ["linen", "walnut", "threads"])
     }
     let trace = Trace {}
     let fields = preset("", name, params, mut trace, mut refs)?
