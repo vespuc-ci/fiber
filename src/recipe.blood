@@ -6,6 +6,7 @@ priv struct Color { r: f64, g: f64, b: f64 }
 priv struct YarnSpec { count: u64, diameter: f64, turns: f64, plies: f64 }
 
 priv struct Recipe {
+    construction: str, pile_height: f64, nap_warp: bool,
     vertical: YarnSpec, horizontal: YarnSpec, inherits_weft_diameter: bool,
     fiber_density: f64, fiber_width: f64, fiber_length: f64, fiber_alignment: f64,
     loopiness: f64, loop_yarn: str, loop_size: f64, loop_height: f64, loop_curl: f64, loop_variation: f64, loop_clustering: f64,
@@ -163,6 +164,7 @@ priv fn bounded(move error: Invalid, low: f64, high: f64) -> Invalid {
 // Continuous limits for effective values; zero inheritance tokens aren't slider endpoints.
 priv fn field_bounds(p: Parameter, r: Recipe) -> Vec<f64> {
     match p.name {
+        "loopiness" if r.pile_height > 0.0 => [0.0, 0.0],
         "weft_threads" => [MIN_WEFT_THREADS.to_f64(), p.bounds[1]],
         "diameter_mm" | "weft_diameter_mm" => {
             let count = if p.name == "diameter_mm" { r.threads } else { r.horizontal.count }
@@ -225,6 +227,15 @@ priv fn recipe(fields: Map<str, str>, params: Vec<Parameter>) -> Recipe fails { 
         }
     }
     let loops = token(numbers,"loopiness")?
+    let construction = token(fields,"construction")?
+    let weave_name = token(fields,"weave")?
+    if construction == "knit" && weave_name != "plain" && weave_name != "10/01" {
+        fail problem("E_WEAVE", ("weave", weave_name), "knit replaces the plain grid with stitches", ["plain"])
+    }
+    let piled = construction == "velvet" || construction == "loop_pile" || construction == "cut_pile"
+    if piled && loops > 0.0 {
+        fail bounded(problem("E_RANGE", ("loopiness", "$loops"), "pile replaces added yarn loops; use loop_pile for loop carpet", ["0"]), 0.0, 0.0)
+    }
     let span = token(numbers,"loop_size_mm")?
     let rise = token(numbers,"loop_height_mm")?
     if loops > 0.0 {
@@ -240,7 +251,10 @@ priv fn recipe(fields: Map<str, str>, params: Vec<Parameter>) -> Recipe fails { 
     if fibers > 0.0 && length < MIN_FIBER_ASPECT*width {
         fail bounded(problem("E_RANGE", ("fiber_length_mm", "$length"), "active fiber runs need at least twice fiber_width_mm ($width mm)", ["${MIN_FIBER_ASPECT*width}"]), MIN_FIBER_ASPECT*width, std.f64.MAX)
     }
+    let courses = if construction == "knit" { picks / 2 } else { picks }
     Recipe {
+        construction, nap_warp: token(fields,"nap_axis")? == "warp",
+        pile_height: if piled { token(numbers,"pile_height_mm")? * (1.0 - 0.70 * token(numbers,"compression")?) } else { 0.0 },
         inherits_weft_diameter,
         fiber_density: fibers, fiber_width: width, fiber_length: length, fiber_alignment: token(numbers,"fiber_alignment")?,
         loopiness: loops, loop_yarn: token(fields,"loop_yarn")?, loop_size: span, loop_height: rise, loop_curl: token(numbers,"loop_curl")?,
@@ -255,7 +269,8 @@ priv fn recipe(fields: Map<str, str>, params: Vec<Parameter>) -> Recipe fails { 
         field_tone: token(numbers, "field_tone")?, sheen: token(numbers, "sheen")?,
         compression: token(numbers, "compression")?, polish: token(numbers, "polish")?,
         anisotropy: token(numbers, "anisotropy")?, repeats: token(numbers, "repeats")?.to_u64(),
-        warp: palette("warp", token(fields, "warp")?, n)?, weft: palette("weft", token(fields, "weft")?, picks)?,
-        rows: weave(token(fields, "weave")?, n, picks)?, pattern: token(fields, "print")?, ink: color("ink", token(fields, "ink")?)?
+        warp: palette("warp", token(fields, "warp")?, n)?,
+        weft: palette("weft", token(fields, "weft")?, courses)?,
+        rows: weave(weave_name, n, picks)?, pattern: token(fields, "print")?, ink: color("ink", token(fields, "ink")?)?
     }
 }

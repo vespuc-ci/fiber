@@ -1,10 +1,13 @@
 namespace fiber
 
-priv fn fabrics() -> Vec<str> { ["linen", "cotton", "denim", "canvas", "wool", "satin"] }
+priv fn fabrics() -> Vec<str> { ["linen", "cotton", "denim", "canvas", "wool", "satin", "knit", "velvet", "carpet"] }
 
 // Built-ins use the same technical vocabulary as a portable preset. Linen is the M4 baseline.
 priv fn fabric(name: str) -> str {
     match name {
+        "knit" => knit_settings(),
+        "velvet" => "construction=velvet\nthreads=64\ntile_mm=32\ndiameter_mm=0.46\nwarp=204E48\nweft=183D39\npile_height_mm=1.3\nsheen=0.82\nanisotropy=0.88\nvariation=0.54\nfuzz=0.56\nfiber_density=0.92\nfiber_width_mm=0.09\nfiber_length_mm=0.9\nfiber_alignment=0.92",
+        "carpet" => "construction=loop_pile\nthreads=20\ntile_mm=60\ndiameter_mm=2.7\nwarp=B09A80\nweft=8C7966\npile_height_mm=4\nsheen=0.28\nanisotropy=0.35\nvariation=0.78\nfuzz=0.72\nfiber_density=0.94\nfiber_width_mm=0.18\nfiber_length_mm=1.8\nfiber_alignment=0.52",
         "cotton" => "threads=80\ndiameter_mm=0.49\nwarp=E4DED2\nweft=EFE9DC\nvariation=0.47\nwidth_variation=0.32\ndrift=0.27\nslub=0.10\nfuzz=0.58\nsheen=0.15\nanisotropy=0.21\ncompression=0.42\nyarn_tone=0.27\nfiber_tone=0.40\nfield_tone=0.18",
         "denim" => "weave=1110/0111/1011/1101\nthreads=64\ndiameter_mm=0.64\nwarp=23436A\nweft=B5B5A6\nvariation=0.57\nwidth_variation=0.45\ndrift=0.29\nslub=0.42\nfuzz=0.35\nsheen=0.12\nanisotropy=0.48\ncompression=0.18\nyarn_tone=0.78\nfiber_tone=0.59\nfield_tone=0.36",
         "canvas" => "weave=basket\nthreads=40\ndiameter_mm=1.04\nwarp=B59261\nweft=C3A575\nvariation=0.55\nwidth_variation=0.38\ndrift=0.33\nslub=0.22\nfuzz=0.29\nsheen=0.08\nanisotropy=0.25\nyarn_tone=0.50\nfiber_tone=0.55",
@@ -19,7 +22,7 @@ priv fn control(key: str, meaning: str, targets: Vec<str>, rule: str) -> Paramet
         meaning: meaning.clone(), affects: targets.clone(), rule: rule.clone(), example: "$key = 0.75" }
 }
 
-priv fn scale_fields() -> Vec<str> { ["tile_mm", "diameter_mm", "weft_diameter_mm", "loop_size_mm", "loop_height_mm", "fiber_length_mm", "fiber_width_mm"] }
+priv fn scale_fields() -> Vec<str> { ["tile_mm", "diameter_mm", "weft_diameter_mm", "loop_size_mm", "loop_height_mm", "pile_height_mm", "fiber_length_mm", "fiber_width_mm"] }
 
 priv fn controls() -> Vec<Parameter> {
     [

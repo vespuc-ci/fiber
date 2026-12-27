@@ -118,7 +118,7 @@ priv fn dye_field(r: Recipe, u: f64, v: f64) -> f64 {
 priv fn ground_scale(r: Recipe) -> f64 { 0.32 * std.f64.maximum(r.diameter_mm,r.horizontal.diameter) * (1.0 - 0.70 * r.compression) }
 
 priv fn height_scale(r: Recipe) -> f64 {
-    ground_scale(r) + if r.loopiness > 0.0 { r.loop_height } else { 0.0 }
+    ground_scale(r) + if r.loopiness > 0.0 { r.loop_height } else { r.pile_height }
 }
 
 // Differentiate the exact stored 16-bit samples, wrapping both axes.
