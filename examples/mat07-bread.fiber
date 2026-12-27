@@ -1,0 +1,6 @@
+family = bread
+tile_mm = 50
+seed = 123
+color = EAC58B
+polish = 0.1
+pore_depth_mm = 0.95

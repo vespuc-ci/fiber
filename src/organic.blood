@@ -1,0 +1,40 @@
+namespace fiber
+
+priv fn skin_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let mm = r.tile_mm
+    let flush = surface_field(r.seed ^ 853,u,v,mm / 6.0,field)
+    let fold = surface_field(r.seed ^ 857,u + 0.6 * flush / mm,v,mm / 1.6,field)
+    let crease = smooth(std.f64.maximum(0.0,1.0 - 8.0 * std.f64.abs(fold)))
+    // Scale the shared cell domain, not the height, for fine follicle openings.
+    let (mask, depth) = pore_cells(r.seed,u,v,mm * 4.0,0.42 + 0.26 * flush)
+    let dye = Color { r: r.base.r * (0.95 + 0.05 * flush), g: r.base.g * (0.92 + 0.08 * flush),
+        b: r.base.b * (0.94 + 0.06 * flush) }
+    SurfacePoint { mask, dye, metallic: 0.0, roughness: 0.66 - 0.36 * r.amount + 0.12 * mask + 0.06 * crease,
+        height_mm: 0.25 + 0.018 * fold - 0.025 * crease - r.pore_depth_mm * depth }
+}
+
+// Fiber length controls the run of a tuft; finer hairs follow its bend.
+priv fn fur_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let (along, cross) = if r.vertical { (v,u) } else { (u,v) }
+    let runs = surface_period(r.tile_mm / r.fiber_mm)
+    let lanes = surface_period(5.0 * r.tile_mm / r.fiber_mm)
+    let t = frac(along) * runs.to_f64()
+    let bend = surface_field(r.seed ^ 859,cross,along,r.tile_mm / r.fiber_mm,field)
+    let phase = cross + 0.75 * bend / lanes.to_f64()
+    let tuft = filaments(r.seed ^ 863,phase,lanes,t,runs)
+    let hair = filaments(r.seed ^ 877,phase,lanes * 5,t * 2.0,runs * 2)
+    let mask = smooth(0.5 + 0.34 * tuft + 0.16 * hair)
+    let tone = 0.54 + 0.46 * mask
+    let dye = Color { r: r.base.r * tone, g: r.base.g * tone, b: r.base.b * tone }
+    SurfacePoint { mask, dye, metallic: 0.0, roughness: 0.88 - 0.28 * r.amount - 0.14 * mask,
+        height_mm: 0.48 + 0.52 * mask + 0.06 * hair }
+}
+
+priv fn bone_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let matrix = surface_field(r.seed ^ 881,u,v,r.tile_mm / 3.2,field)
+    let (mask, depth) = pore_cells(r.seed,u,v,r.tile_mm * 1.6,-0.56 + 0.25 * matrix)
+    let tone = 0.94 + 0.06 * matrix - 0.28 * mask
+    let dye = Color { r: r.base.r * tone, g: r.base.g * tone, b: r.base.b * tone }
+    SurfacePoint { mask, dye, metallic: 0.0, roughness: 0.62 - 0.35 * r.amount + 0.22 * mask,
+        height_mm: 1.12 + 0.025 * matrix - r.pore_depth_mm * depth }
+}

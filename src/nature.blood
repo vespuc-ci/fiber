@@ -1,0 +1,49 @@
+namespace fiber
+
+priv fn nature_finish(r: FinishRecipe, mask: f64, tone: f64, matte: f64, height: f64) -> SurfacePoint {
+    let dye = Color { r: std.f64.minimum(1.0,r.base.r * tone), g: std.f64.minimum(1.0,r.base.g * tone),
+        b: std.f64.minimum(1.0,r.base.b * tone) }
+    SurfacePoint { mask, dye, metallic: 0.0, roughness: matte - 0.34 * r.amount, height_mm: height }
+}
+
+priv fn nature_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let count = r.tile_mm / r.aggregate_mm
+    let (fine, relief) = micrograin(r.seed ^ 911,u,v,count * 4.0,0.016,field)
+    let drift = surface_field(r.seed ^ 919,u,v,count / 3.0,field)
+    let grain = surface_field(r.seed ^ 929,u,v,count,field)
+    if r.family == "soil" {
+        // Clumps collect in patches; the smaller crumbs break up their outlines.
+        let clump = smooth(std.f64.clamp(0.5 + 0.8 * grain + 0.6 * drift + 0.22 * fine,0.0,1.0))
+        return nature_finish(r,clump,0.76 + 0.38 * clump + 0.16 * fine + 0.08 * drift,
+            0.93 - 0.09 * clump + 0.05 * fine,0.55 + 0.36 * drift + 0.73 * clump + 4.0 * relief)
+    }
+    if r.family == "sand" {
+        // Turn the shared distribution of elliptical openings into raised coarse grains.
+        let n = surface_period(count)
+        let (grains, crown) = pore_grid(r.seed,frac(u),frac(v),n,n,1.25,1.2 + 0.3 * drift)
+        let rise = std.f64.minimum(0.65,0.32 * r.aggregate_mm)
+        return nature_finish(r,grains,0.91 + 0.21 * grains + 0.13 * fine + 0.11 * grain,
+            0.86 - 0.15 * grains + 0.06 * fine,0.18 + rise * (crown + 0.14 * grain) + relief)
+    }
+    if r.family == "rock" {
+        // A whole lateral cycle keeps the tilted bedding periodic across the tile.
+        let phase = frac(v * surface_period(count).to_f64() + u + 0.42 * drift + 0.12 * grain)
+        let bed = smooth(1.0 - std.f64.abs(2.0 * phase - 1.0))
+        let fault = surface_field(r.seed ^ 937,u + 0.13 * grain / count,v,count / 2.0,field)
+        let crack = smooth(std.f64.maximum(0.0,1.0 - 9.0 * std.f64.abs(fault + 0.025 * fine)))
+        return nature_finish(r,crack,0.85 + 0.28 * bed + 0.12 * grain + 0.07 * fine - 0.36 * crack,
+            0.79 - 0.12 * bed + 0.16 * crack,1.22 + 0.65 * bed + 0.17 * grain - 0.87 * crack + relief)
+    }
+    // Longitudinal furrows split and rejoin as the grain wanders across the trunk.
+    let across = u + (0.46 * drift + 0.09 * grain + 0.018 * fine) / count
+    let columns = surface_period(count)
+    let x = frac(across) * columns.to_f64()
+    let rows = surface_period(count / 5.0)
+    let y = frac(v) * rows.to_f64()
+    let j = y.to_u64()
+    let ridge = mix(noise(r.seed ^ (j * 1429),x,columns),
+        noise(r.seed ^ (((j + 1) % rows) * 1429),x,columns),smooth(frac(y)))
+    let split = smooth(std.f64.maximum(0.0,1.0 - 4.0 * std.f64.abs(ridge)))
+    nature_finish(r,split,1.0 + 0.19 * ridge + 0.11 * fine - 0.45 * split,
+        0.83 + 0.11 * split + 0.04 * fine,1.94 + 0.55 * ridge + 0.18 * grain - 1.43 * split + 3.0 * relief)
+}

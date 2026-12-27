@@ -1,0 +1,8 @@
+family = wax
+tile_mm = 100
+seed = 123
+color = F6DEAB
+detail_mm = 6
+polish = 0.4
+subsurface = 0.65
+scattering_mm = 3

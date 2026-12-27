@@ -1,0 +1,9 @@
+family = water
+tile_mm = 100
+seed = 123
+color = FFFFFF
+detail_mm = 16
+polish = 0.98
+ior = 1.333
+transmission = 1
+thickness_mm = 50

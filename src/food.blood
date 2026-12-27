@@ -1,0 +1,31 @@
+namespace fiber
+
+priv fn food_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let mm = r.tile_mm
+    let (grain, relief) = micrograin(r.seed ^ 883,u,v,mm / 0.42,0.032,field)
+    let (mask, depth, top, tone, rough) = if r.family == "bread" {
+        // Large gas pockets and finer crumb intersect without adding depths.
+        let (large, hollow) = pore_cells(r.seed,u,v,mm * 0.55,0.95)
+        let (small, crumb) = pore_cells(r.seed ^ 887,u,v,mm * 1.8,0.85)
+        let open = std.f64.maximum(large,small)
+        let cut = std.f64.maximum(hollow,0.52 * crumb)
+        (open,0.6 * cut + 0.4 * open,1.18 + 2.0 * relief,0.9 + 0.1 * grain - 0.36 * open,0.84 + 0.13 * open)
+    } else if r.family == "fruit_skin" {
+        // Oil glands sit in dimples with a raised shoulder.
+        let (pit, bowl) = pore_cells(r.seed,u,v,mm * 2.4,0.92)
+        let rim = 4.0 * pit * (1.0 - pit)
+        (pit,0.7 * bowl + 0.3 * pit,1.12 + relief + 0.045 * rim,0.92 + 0.08 * grain - 0.18 * pit,0.51 + 0.17 * pit)
+    } else {
+        // Shallow mould bevel around each tablet; occasional trapped bubbles.
+        let n = surface_period(mm / 16.0).to_f64()
+        let x = std.f64.abs(frac(u * n) - 0.5)
+        let y = std.f64.abs(frac(v * n) - 0.5)
+        let edge = smooth(std.f64.clamp((std.f64.maximum(x,y) - 0.41) / 0.09,0.0,1.0))
+        let (pit, bubble) = pore_cells(r.seed,u,v,mm * 1.5,-0.63)
+        let mark = std.f64.maximum(edge,pit)
+        (mark,bubble,1.38 - 0.32 * edge + 0.12 * relief,0.98 + 0.02 * grain - 0.14 * mark,0.42 + 0.15 * mark)
+    }
+    let dye = Color { r: r.base.r * tone, g: r.base.g * tone, b: r.base.b * tone }
+    SurfacePoint { mask, dye, metallic: 0.0, roughness: rough - 0.30 * r.amount,
+        height_mm: top - r.pore_depth_mm * depth }
+}
