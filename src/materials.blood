@@ -1,0 +1,260 @@
+namespace fiber
+
+@derive(std.Json)
+priv struct Materials { version: str, materials: Vec<str> }
+
+priv fn material_names() -> Vec<str> {
+    let names = fabrics()
+    for family in surface_families() { names.push(family.clone()) }
+    names
+}
+
+@derive(std.Json)
+priv struct Alias { id: str, target: str, values: Map<str, str> }
+
+// Empty control selects cloth. Surface finishes use the family's own control.
+priv fn material_aliases(control: str) -> Vec<Alias> {
+    let finish: Map<str, str> = Map.new()
+    finish.insert("matte", "0")
+    finish.insert("satin", "0.5")
+    finish.insert("glossy", "1")
+    let target = if control.is_empty() { "polish" } else { control.clone() }
+    let aliases: Vec<Alias> = [Alias { id: "finish", target, values: finish }]
+    if control.is_empty() {
+        let scale: Map<str, str> = Map.new()
+        scale.insert("fine", "0.25")
+        scale.insert("coarse", "0.75")
+        aliases.push(Alias { id: "coarseness", target: "coarseness", values: scale })
+    }
+    aliases
+}
+
+// None leaves an ordinary assignment for the recipe parser; overlay these last.
+priv fn semantic_setting(aliases: Vec<Alias>, key: str, value: str) -> Option<(str, str)> fails { Invalid } {
+    for a in aliases {
+        if a.id != key { continue }
+        if a.values.lookup(value) is .Some(number) { return .Some((a.target.clone(), number)) }
+        if a.id == a.target && (try std.num.parse_f64(value)).is_ok() { return .None }
+        let choices: Vec<str> = []
+        for v in a.values.keys_view() { choices.push(v.clone()) }
+        fail problem("E_VALUE", (key.clone(), value.clone()), "choose a named value or set ${a.target} numerically", choices)
+    }
+    .None
+}
+
+@derive(std.Json)
+priv struct MaterialInfo {
+    version: str = VERSION, name: str, kind: str, example: str, effective: Map<str, str>,
+    fields: Vec<str>, aliases: Vec<Alias>
+}
+
+@derive(std.Json)
+priv struct MaterialField {
+    version: str = VERSION, name: str, id: str, kind: str, unit: str, default_value: str, effective: str,
+    bounds: Vec<f64>, choices: Vec<str>, rule: str, channels: Vec<str>, changes_mask: bool = false,
+    @std.Json(omit_empty) inherits: str = "",
+    @std.Json(omit_empty) target: str = "",
+    @std.Json(omit_empty) values: Map<str, str> = Map.new()
+}
+
+priv fn surface_rule(f: SurfaceField) -> str {
+    let rule = match f.id {
+        "mask_locked" => "Unlock before editing fields that change mask placement.",
+        "seed" => "Unsigned 64-bit integer for deterministic placement.",
+        "micrograin_seed" => "auto derives from seed; any unsigned 64-bit integer including 0 overrides it. Requires micrograin > 0 for visible detail.",
+        "micrograin" => "Zero disables the extra mask and its relief.",
+        "micrograin_mm" | "micrograin_depth_mm" => "Requires micrograin > 0 for visible detail.",
+        "color" => "Six sRGB hex digits, optionally prefixed with #.",
+        _ => "Bounds are inclusive.",
+    }
+    if f.changes_mask { rule.push(" Edits require mask_locked = false.") }
+    rule
+}
+
+// Match manifest purposes, not internal effects like pitch or minimum_pixels.
+// A change in the top yarn can affect every non-metallic channel at a crossing.
+priv fn yarn_channels(p: Parameter) -> Vec<str> {
+    if p.affects.contains("color") { return ["base_color"] }
+    let channels: Vec<str> = []
+    for effect in p.affects {
+        let channel = match effect {
+            "albedo" | "field" | "fiber" => "base_color",
+            "axis" => "anisotropy",
+            "sheen" => "sheen_weight",
+            "roughness" => "roughness",
+            "minimum_pixels" => continue,
+            _ => return ["base_color", "height_mm", "normal", "roughness", "local_occlusion", "sheen_weight", "anisotropy"],
+        }
+        if !channels.contains(channel) { channels.push(channel) }
+    }
+    channels
+}
+
+priv fn cloth_channels(p: Parameter, role: str, params: Vec<Parameter>) -> Vec<str> {
+    if role == "color" { return ["base_color"] }
+    if role != "control" { return yarn_channels(p) }
+    let channels: Vec<str> = []
+    for target in params {
+        if !p.affects.contains(target.name) { continue }
+        for ch in yarn_channels(target) { if !channels.contains(ch) { channels.push(ch.clone()) } }
+    }
+    channels
+}
+
+priv fn material_field(move f: MaterialField, id: str, aliases: Vec<Alias>, json: bool) -> str fails { Invalid } {
+    for a in aliases {
+        if a.id != id { continue }
+        f.id = id.clone()
+        f.target = a.target.clone()
+        f.values = a.values.clone()
+        if id != a.target {
+            f.kind = "enum"
+            f.bounds.clear()
+            f.rule = "Default and effective values refer to ${a.target}."
+        }
+        for v in a.values.keys_view() { f.choices.push(v.clone()) }
+        f.rule.push(" Explicit numeric ${a.target} wins.")
+    }
+    if json { return std.json.encode(f) }
+    let text = "${f.name} / ${f.id}: ${f.kind} (${f.unit}), default ${f.default_value}, effective ${f.effective}"
+    if !f.bounds.is_empty() { text.push(", range ${f.bounds[0]}..${f.bounds[1]}") }
+    if !f.choices.is_empty() { text.push(", choices: ${std.text.join(f.choices, ", ")}") }
+    for v in f.values.keys_view() { text.push("\n--set ${f.id}=$v -> ${f.target}=${token(f.values, v)?}") }
+    text.push("\nChannels: ${std.text.join(f.channels, ", ")}; changes_mask: ${f.changes_mask}\n${f.rule}")
+    text
+}
+
+priv fn material_info(name: str, params: Vec<Parameter>) -> MaterialInfo needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    if !material_names().contains(name) { fail problem("E_MATERIAL", ("material", name.clone()), "choose a built-in material", material_names()) }
+    let ids: Vec<str> = ["finish"]
+    let cloth = fabrics().contains(name)
+    let example = if cloth { "preset = $name" } else { "family = $name" }
+    let control = ""
+    let effective: Map<str, str> = Map.new()
+    if cloth {
+        let trace = Trace {}
+        let refs: Map<str, str> = Map.new()
+        effective = preset("", name, params, mut trace, mut refs)?
+        for c in controls() { ids.push(c.name.clone()) }
+        for c in color_parameters() { if c.name != "palette" { ids.push(c.name.clone()) } }
+        for p in params { if !ids.contains(p.name) { ids.push(p.name.clone()) } }
+    } else {
+        let r = finish_recipe(example)?
+        control = r.control.clone()
+        for f in r.fields {
+            ids.push(f.id.clone())
+            effective.insert(f.id.clone(), f.effective.clone())
+        }
+    }
+    let kind = if cloth { "cloth" } else { "surface" }
+    MaterialInfo { name: name.clone(), kind, example, effective, fields: ids, aliases: material_aliases(control) }
+}
+
+priv fn describe_material(name: str, id: str, params: Vec<Parameter>, json: bool) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let info = material_info(name, params)?
+    let cloth = info.kind == "cloth"
+    if !id.is_empty() {
+        let key = id.clone()
+        for a in info.aliases { if a.id == id { key = a.target.clone() } }
+        if cloth && info.fields.contains(id) {
+            if field_definition(key, params) is .Some(definition) {
+                let (p, role) = definition
+                // Sheen is a direct number as well as an appearance control.
+                if key == "sheen" {
+                    for technical in params { if technical.name == key { p = technical.clone() } }
+                }
+                let e = Entry { name: "", fields: info.effective, full: "" }
+                let f = describe_field(p, role, e, recipe(e.fields, params)?)?
+                let channels = cloth_channels(p, role, params)
+                if key == "color_mode" { p.rule.push(" Requires color.") }
+                if key.starts_with("loop_") && !p.rule.contains("loopiness") { p.rule.push(" Requires loopiness > 0 for visible loops.") }
+                if key == "fiber_length_mm" || key == "fiber_width_mm" { p.rule.push(" Requires fiber_density > 0 for visible bundles.") }
+                let field = MaterialField { name: name.clone(), id: f.id, kind: f.kind, unit: f.unit, default_value: p.default_value,
+                    effective: f.effective, inherits: f.inherits, bounds: f.bounds, choices: p.choices, rule: p.rule, channels }
+                return material_field(move field, id, info.aliases, json)?
+            }
+        } else if !cloth {
+            for f in finish_recipe(info.example)?.fields {
+                if f.id != key { continue }
+                let field = MaterialField { name: name.clone(), id: f.id.clone(), kind: f.kind.clone(), unit: f.unit.clone(),
+                    default_value: f.default_value.clone(), effective: f.effective.clone(), bounds: f.bounds.clone(), choices: f.choices.clone(),
+                    rule: surface_rule(f), channels: f.channels.clone(), changes_mask: f.changes_mask }
+                return material_field(move field, id, info.aliases, json)?
+            }
+        }
+        fail problem("E_UNKNOWN", ("field", id.clone()), "choose a field of $name", info.fields)
+    }
+    if json { return std.json.encode(info) }
+    let text = "$name — ${info.kind}\nExample: ${info.example}\nFields: ${std.text.join(info.fields, ", ")}"
+    for a in info.aliases {
+        for v in a.values.keys_view() { text.push("\n--set ${a.id}=$v -> ${a.target}=${token(a.values, v)?}") }
+    }
+    if cloth { text.push("\n${expanded(info.effective, params)?}") }
+    text
+}
+
+// Only advertised keys and single values enter the recipe. In particular a
+// direct request cannot introduce a preset path, a palette or a new section.
+priv fn direct_source(info: MaterialInfo, settings: Vec<str>) -> str fails { Invalid } {
+    let named: Map<str, str> = Map.new()
+    let explicit: Map<str, str> = Map.new()
+    for item in settings {
+        let pair = item.split("=")
+        if pair.len() != 2 || item.contains("\n") || item.contains("\r") || pair[1].trim().is_empty() {
+            fail problem("E_VALUE", ("--set", item.clone()), "expected one KEY=VALUE", ["seed=42"])
+        }
+        let key = pair[0].trim()
+        let value = pair[1].trim()
+        if !info.fields.contains(key) { fail problem("E_UNKNOWN", (key, value), "choose a field of ${info.name}", info.fields) }
+        if semantic_setting(info.aliases, key, value)? is .Some(setting) {
+            let (target, number) = setting
+            if named.contains(target) { fail problem("E_DUPLICATE", (key, value), "choose one named setting", []) }
+            named.insert(target, number)
+        } else {
+            if explicit.contains(key) { fail problem("E_DUPLICATE", (key, value), "set each field only once", []) }
+            explicit.insert(key, value)
+        }
+    }
+    overlay(mut named, explicit)?
+    let source = "${info.example}\n"
+    for key in named.keys_view() { source.push("$key = ${token(named, key)?}\n") }
+    if source.len() > 65536 { fail problem("E_INPUT", ("bytes", "${source.len()}"), "recipe exceeds 65536 bytes", []) }
+    source
+}
+
+priv fn generate(args: Vec<str>, params: Vec<Parameter>) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    if args.len() < 3 || args[2].is_empty() || args[2].starts_with("--") { fail usage(args) }
+    let info = material_info(args[1], params)?
+    let cloth = info.kind == "cloth"
+    let n: u64 = if cloth { 1024 } else { 512 }
+    let i: u64 = 3
+    if i < args.len() && !args[i].starts_with("--") { n = integer("SIZE", args[i])?; i += 1 }
+    let settings: Vec<str> = []
+    let variations: Vec<str> = []
+    let profile = ""
+    while i < args.len() {
+        if i+1 >= args.len() { fail usage(args) }
+        let value = args[i+1]
+        if args[i] == "--set" { settings.push(value.clone()) }
+        else if args[i] == "--vary" || args[i] == "--count" || args[i] == "--variation-seed" {
+            if !cloth { fail problem("E_VARY", (args[i].clone(), value.clone()), "batches require a cloth material", fabrics()) }
+            variations.push(args[i].clone())
+            variations.push(value.clone())
+        } else if args[i] == "--profile" && profile.is_empty() {
+            if !cloth { fail problem("E_PROFILE", ("profile", value.clone()), "omit --profile for surfaces", ["generate ${info.name} NEW_DIR"]) }
+            profile = cloth_profile(value)?
+        } else { fail usage(args) }
+        i += 2
+    }
+    let source = direct_source(info, settings)?
+    if !cloth { return surface_output(source, n, true, args[2])? }
+    let doc = document("", source, params)?
+    if !variations.is_empty() {
+        let opts = variation_options(variations, params, n)?
+        doc = explore(doc, source, opts, params)?
+        // Save the actual editable members, not just the unvaried input.
+        source = doc.full.clone()
+    }
+    if profile.is_empty() { profile = "standard" }
+    cloth_output(doc, source, params, n, profile, true, args[2])?
+}

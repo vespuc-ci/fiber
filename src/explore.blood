@@ -23,20 +23,31 @@ priv struct Options { size: u64, count: u64, seed: u64, ranges: Vec<Span> }
 priv fn inspection_options(args: Vec<str>, params: Vec<Parameter>) -> Options fails { Invalid } {
     if args.len() < 3 || args[1].starts_with("--") || args[2].starts_with("--") { fail usage(args) }
     let spec = inspection_spec(params)
-    let opts = Options { size: spec.preview_pixels, count: spec.count, seed: 42, ranges: [] }
-    let seen: Set<str> = Set.new()
+    let size = spec.preview_pixels
     let i: u64 = 3
-    if i < args.len() && !args[i].starts_with("--") { opts.size = integer("SIZE", args[i])?; i += 1 }
-    if opts.size < spec.preview_bounds[0] || opts.size > spec.preview_bounds[1] {
-        fail size_error(opts.size, spec.preview_bounds[0], spec.preview_bounds[1], "proof", "", "CPU preview requires 128..512 pixels", ["384"])
+    if i < args.len() && !args[i].starts_with("--") { size = integer("SIZE", args[i])?; i += 1 }
+    if size < spec.preview_bounds[0] || size > spec.preview_bounds[1] {
+        fail size_error(size, spec.preview_bounds[0], spec.preview_bounds[1], "proof", "", "CPU preview requires 128..512 pixels", ["384"])
     }
+    if args[0] != "explore" && i < args.len() { fail usage(args) }
+    parse_variations(args, i, spec, size, args[0] == "explore", "--seed")?
+}
+
+priv fn variation_options(flags: Vec<str>, params: Vec<Parameter>, size: u64) -> Options fails { Invalid } {
+    parse_variations(flags, 0, inspection_spec(params), size, true, "--variation-seed")?
+}
+
+priv fn parse_variations(args: Vec<str>, start: u64, spec: InspectionSpec, size: u64, require_range: bool, seed_flag: str) -> Options fails { Invalid } {
+    let opts = Options { size, count: spec.count, seed: 42, ranges: [] }
+    let seen: Set<str> = Set.new()
+    let i = start
     while i < args.len() {
-        if args[0] != "explore" || i + 1 >= args.len() { fail usage(args) }
+        if i + 1 >= args.len() { fail usage(args) }
         let flag = args[i]
         let v = args[i + 1]
         i += 2
         if flag != "--vary" && !seen.insert(flag.clone()) { fail usage(args) }
-        if flag == "--seed" { opts.seed = integer("--seed", v)?; continue }
+        if flag == seed_flag { opts.seed = integer(flag, v)?; continue }
         if flag == "--count" {
             opts.count = integer("--count", v)?
             if opts.count < 1 || opts.count > 24 { fail problem("E_COUNT", (flag.clone(), v.clone()), "expected 1..24 samples", ["6"]) }
@@ -54,7 +65,7 @@ priv fn inspection_options(args: Vec<str>, params: Vec<Parameter>) -> Options fa
         if low < 0.0 || high > 1.0 || low >= high { fail problem("E_RANGE", (pair[0].clone(), pair[1].clone()), "expected 0 <= MIN < MAX <= 1", ["0:1"]) }
         opts.ranges.push(Span { key: pair[0].clone(), low, high })
     }
-    if args[0] == "explore" && opts.ranges.is_empty() { fail problem("E_VARY", ("--vary", ""), "choose at least one range", ["contrast=0:1"]) }
+    if require_range && opts.ranges.is_empty() { fail problem("E_VARY", ("--vary", ""), "choose at least one range", ["contrast=0:1"]) }
     opts
 }
 
