@@ -1,0 +1,143 @@
+namespace fiber
+
+@derive(Copy)
+priv struct ProductSettings {
+    pore_pitch_mm: f64, mold_mm: f64, cell_mm: f64, relief_mm: f64, porosity: f64, tow_mm: f64
+}
+
+priv fn product_settings(numbers: Map<str, f64>) -> ProductSettings {
+    ProductSettings {
+        pore_pitch_mm: numbers.lookup("pore_pitch_mm") ?? 0.0,
+        mold_mm: numbers.lookup("mold_mm") ?? 0.0,
+        cell_mm: numbers.lookup("cell_mm") ?? 0.0,
+        relief_mm: numbers.lookup("relief_mm") ?? 0.0,
+        porosity: numbers.lookup("porosity") ?? 0.0,
+        tow_mm: numbers.lookup("tow_mm") ?? 0.0
+    }
+}
+
+priv fn product_fields(family: str) -> Vec<SurfaceField> {
+    if family == "full_grain" || family == "suede" || family == "synthetic_leather" {
+        let pitch = match family { "full_grain" => "0.95", "suede" => "0.65", _ => "1.35" }
+        return [structure_field("pore_pitch_mm", "mm", pitch, 0.35, 3.0)]
+    }
+    if family == "abs" || family == "acrylic" || family == "polypropylene" {
+        let pitch = match family { "abs" => "1.2", "acrylic" => "2.5", _ => "1.8" }
+        return [structure_field("mold_mm", "mm", pitch, 0.4, 6.0)]
+    }
+    if family == "rubber" || family == "silicone" || family == "foam" {
+        let (pitch, depth) = match family { "rubber" => ("2.5", "0.36"), "silicone" => ("1.4", "0.09"), _ => ("1.8", "0.68") }
+        let fields: Vec<SurfaceField> = [structure_field("cell_mm", "mm", pitch, 0.5, 8.0),
+            SurfaceField { id: "relief_mm", unit: "mm", default_value: depth, bounds: [0.0,1.0], channels: ["height_mm", "normal"] }]
+        if family == "foam" { fields.push(structure_field("porosity", "ratio", "0.52", 0.0, 1.0)) }
+        return fields
+    }
+    let tow = if family == "carbon_fiber" { "3" } else { "1.6" }
+    [structure_field("tow_mm", "mm", tow, 0.6, 8.0)]
+}
+
+priv fn product_sample(r: FinishRecipe, mask: f64, tone: f64, roughness: f64, height_mm: f64) -> SurfacePoint {
+    let dye = Color { r: std.f64.minimum(1.0, r.base.r * tone), g: std.f64.minimum(1.0, r.base.g * tone),
+        b: std.f64.minimum(1.0, r.base.b * tone) }
+    SurfacePoint { mask, dye, roughness, metallic: 0.0, height_mm }
+}
+
+// Rescale the pore lattice, not the physical relief. Natural hides wrinkle
+// across the follicles; the imitation has a regular impressed pebble instead.
+priv fn hide_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let n = r.tile_mm / r.product.pore_pitch_mm
+    let fine = surface_field(r.seed ^ 211, u, v, n * 2.7, field)
+    let fold = surface_field(r.seed ^ 223, u, v, r.tile_mm / 5.0, field)
+    if r.family == "synthetic_leather" {
+        let count = surface_period(n).to_f64()
+        let x = 2.0 * frac(u * count + 0.09 * fold) - 1.0
+        let y = 2.0 * frac(v * count + 0.06 * fine) - 1.0
+        let seam = 1.0 - smooth(std.f64.maximum(0.0, 1.0 - x*x - y*y))
+        return product_sample(r, seam, 1.06 - 0.13*seam + 0.04*fine, 0.66 - 0.45*r.amount + 0.09*seam, 0.7 - 0.12*seam + 0.009*fine)
+    }
+    let (pores, depth) = pore_cells(r.seed, u + 0.22*fold/n, v + 0.07*fine/n, 1.85*n, 0.82)
+    if r.family == "suede" {
+        let runs = surface_period(r.tile_mm / 0.72)
+        let nap = filaments(r.seed ^ 227, u + 0.35*fold/r.tile_mm, surface_period(r.tile_mm / 0.13), v*runs.to_f64(), runs)
+        let pile = (0.25*nap + 0.16*fold + 0.08*fine) * (1.0 - pores)
+        return product_sample(r, pores, 1.0 + pile - 0.18*pores, 0.86 - 0.24*r.amount + 0.12*pile + 0.06*pores, 0.7 + 0.19*pile - 0.09*depth)
+    }
+    let grain = surface_field(r.seed ^ 229, u + 0.23*fine/n, v + fold/n, n * 0.68, field)
+    let crease = smooth(std.f64.maximum(0.0, 1.0 - 6.0*std.f64.abs(fold + 0.14*grain)))
+    let skin = 0.11*grain + 0.05*fine - 0.18*crease
+    product_sample(r, pores, 1.0 + skin - 0.38*pores, 0.73 - 0.46*r.amount + 0.12*pores - 0.2*skin, 0.78 + 0.65*skin - 0.17*depth)
+}
+
+// Recessed mold marks interrupt the finer raised grain on the lands.
+priv fn molded_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let n = r.tile_mm / r.product.mold_mm
+    let flow = surface_field(r.seed ^ 233, u, v, n * 0.24, field)
+    let mark = surface_field(r.seed ^ 239, u + 0.55*flow/n, v, n, field)
+    let (mask, depth, rough): (f64, f64, f64) = if r.family == "acrylic" {
+        (smooth(std.f64.maximum(0.0, -mark)), 0.003, 0.38 - 0.34*r.amount)
+    } else if r.family == "polypropylene" {
+        let streak = filaments(r.seed ^ 241, v + 0.4*flow/n, surface_period(n), u*surface_period(n/4.0).to_f64(), surface_period(n/4.0))
+        (smooth(0.5 + 0.35*streak + 0.15*mark), 0.022, 0.71 - 0.44*r.amount)
+    } else {
+        (smooth(std.f64.clamp(0.35 + 0.95*mark, 0.0, 1.0)), 0.036, 0.64 - 0.47*r.amount)
+    }
+    let point = product_sample(r, mask, 1.0 - depth*mask*2.0, rough + 0.09*mask, 0.2 - depth*mask)
+    grain_finish(r, u, v, point, rough + 0.18)
+}
+
+priv fn grip_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let n = r.tile_mm / r.product.cell_mm
+    let fine = surface_field(r.seed ^ 251, u, v, n * 3.0, field)
+    if r.family == "foam" {
+        let amount = r.product.porosity
+        let (holes, depth) = pore_cells(r.seed, u + 0.09*fine/n, v, 1.85*n, 2.0*amount - 1.0)
+        let web = surface_field(r.seed ^ 257, u, v + 0.1*fine/n, n, field)
+        let open = smooth(std.f64.clamp(amount + 2.0*amount*(1.0 - amount)*(web + 0.14*fine), 0.0, 1.0))
+        let cells = std.f64.maximum(open, holes)
+        return product_sample(r, cells, 1.0 + 0.1*fine - 0.43*cells, 0.82 - 0.27*r.amount + 0.14*cells,
+            1.1 - r.product.relief_mm * (0.63*open + 0.37*depth))
+    }
+    let count = surface_period(n/2.0).to_f64() * 2.0
+    let row = v * count + 1.0 + jitter(r.seed, 271)
+    let x = 2.0 * frac(u * count + jitter(r.seed, 277) + 0.5*std.f64.floor(row)) - 1.0
+    let y = 2.0 * frac(row) - 1.0
+    if r.family == "silicone" {
+        let pit = smooth(std.f64.maximum(0.0, 1.0 - 1.6*(x*x + y*y)))
+        return product_sample(r, pit, 1.0 - 0.08*pit + 0.02*fine, 0.68 - 0.35*r.amount + 0.07*pit, 1.1 - r.product.relief_mm*pit)
+    }
+    let pad = smooth(std.f64.clamp(2.6*(0.89 - std.f64.abs(x) - std.f64.abs(y)), 0.0, 1.0))
+    product_sample(r, pad, 0.93 + 0.11*pad + 0.05*fine, 0.79 - 0.38*r.amount - 0.11*pad, 0.12 + r.product.relief_mm*pad*(0.96 + 0.04*fine))
+}
+
+// Round whole repeats so the 2/2 carbon twill and plain glass weave close.
+// A buried tow shows through in the gaps; resin changes only the finish.
+priv fn composite_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let carbon = r.family == "carbon_fiber"
+    let repeat = if carbon { 4.0 } else { 2.0 }
+    let count = repeat * surface_period(r.tile_mm / (repeat*r.product.tow_mm)).to_f64()
+    let x = u * count + 1.0 + jitter(r.seed, 281)
+    let y = v * count + 1.0 + jitter(r.seed, 283)
+    let warp = (x.to_u64() + y.to_u64()) % repeat.to_u64() < repeat.to_u64()/2
+    let dx = 2.0*frac(x) - 1.0
+    let dy = 2.0*frac(y) - 1.0
+    let a = smooth(1.0 - dx*dx)
+    let b = smooth(1.0 - dy*dy)
+    let lanes = surface_period(count * 14.0)
+    let runs = surface_period(count / 2.0)
+    let vertical = filaments(r.seed ^ 263, u, lanes, v*runs.to_f64(), runs)
+    let horizontal = filaments(r.seed ^ 269, v, lanes, u*runs.to_f64(), runs)
+    let coverage = a + b - a*b
+    let mask = if warp { a } else { a*(1.0 - b) }
+    let fiber = mask*vertical + (coverage - mask)*horizontal
+    let tone = 0.72 + 0.15*coverage + 0.34*mask + 0.24*fiber
+    product_sample(r, mask, tone, 0.51 - 0.39*r.amount + 0.055*mask + 0.04*fiber, 0.14 + 0.08*coverage + 0.014*fiber)
+}
+
+priv fn product_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    match r.family {
+        "full_grain" | "suede" | "synthetic_leather" => hide_point(r,u,v),
+        "abs" | "acrylic" | "polypropylene" => molded_point(r,u,v),
+        "rubber" | "silicone" | "foam" => grip_point(r,u,v),
+        _ => composite_point(r,u,v),
+    }
+}

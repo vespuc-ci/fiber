@@ -24,10 +24,11 @@ priv struct SurfacePlan {
 }
 
 @derive(Copy)
-priv enum SurfaceKind { Wood, Plywood, Coated, Concrete, Bare, Marble, Granite, Travertine }
+priv enum SurfaceKind { Wood, Plywood, Coated, Concrete, Bare, Marble, Granite, Travertine, Product }
 
 priv struct FinishRecipe {
     kind: SurfaceKind,
+    product: ProductSettings,
     family: str, detail: str, control: str, seed: u64, locked: bool, amount: f64,
     base: Color, tile_mm: f64, height_scale_mm: f64,
     grain_mm: f64, grain_flow: f64, scratch_density: f64, pore_depth_mm: f64,
@@ -40,7 +41,8 @@ priv struct FinishRecipe {
 
 priv fn surface_families() -> Vec<str> {
     ["walnut", "painted_metal", "mineral", "oak", "pine", "plywood", "steel", "aluminium", "copper", "brass",
-        "marble", "granite", "travertine"]
+        "marble", "granite", "travertine", "full_grain", "suede", "synthetic_leather",
+        "abs", "acrylic", "polypropylene", "rubber", "silicone", "foam", "carbon_fiber", "fiberglass"]
 }
 
 priv fn structure_field(id: str, unit: str, value: str, lo: f64, hi: f64) -> SurfaceField {
@@ -65,6 +67,17 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
         "marble" => (.Marble, "veins", "polish", "DEDCD6"),
         "granite" => (.Granite, "mica", "polish", "B68F81"),
         "travertine" => (.Travertine, "cavities", "polish", "CEB48F"),
+        "full_grain" => (.Product, "pores", "dressing", "80472E"),
+        "suede" => (.Product, "pores", "dressing", "AA7952"),
+        "synthetic_leather" => (.Product, "pores", "dressing", "59332C"),
+        "abs" => (.Product, "mold", "gloss", "41464B"),
+        "acrylic" => (.Product, "mold", "gloss", "EBF4F5"),
+        "polypropylene" => (.Product, "mold", "gloss", "647B83"),
+        "rubber" => (.Product, "cells", "sheen", "28292B"),
+        "silicone" => (.Product, "cells", "sheen", "82988C"),
+        "foam" => (.Product, "cells", "sheen", "B7AD98"),
+        "carbon_fiber" => (.Product, "weave", "resin", "373A40"),
+        "fiberglass" => (.Product, "weave", "resin", "D9D5BD"),
         _ => fail problem("E_FAMILY", ("family", family), "choose a surface family", surface_families()),
     }
     let metal = family == "painted_metal"
@@ -77,7 +90,15 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
         SurfaceField { id: "color", kind: "RRGGBB", unit: "sRGB", default_value: tint, channels: ["base_color"] },
         SurfaceField { id: control.clone(), unit: "ratio", default_value: "0.5", bounds: [0.0,1.0], channels: ["roughness"] }
     ]
-    if kind is .Bare {
+    let plastic = detail == "mold"
+    if kind is .Product {
+        for f in product_fields(family) { fields.push(f.clone()) }
+        if family == "acrylic" {
+            fields.push(SurfaceField { id: "transmission", unit: "ratio", default_value: "1", bounds: [0.0,1.0] })
+            fields.push(SurfaceField { id: "ior", unit: "dimensionless", default_value: "1.49", bounds: [1.0,2.5] })
+            fields.push(SurfaceField { id: "thickness_mm", unit: "mm", default_value: "3", bounds: [0.01,1000.0] })
+        }
+    } else if kind is .Bare {
         for f in bare_fields(family) { fields.push(f.clone()) }
     } else if kind is .Marble {
         fields.push(structure_field("vein_spacing_mm", "mm", "28", 10.0, 50.0))
@@ -104,12 +125,15 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
         } else {
             fields.push(SurfaceField { id: "pore_depth_mm", unit: "mm", default_value: "0.32", bounds: [0.0,1.0], channels: ["height_mm", "normal"] })
         }
+    }
+    if metal || family == "mineral" || plastic {
         let grain: Vec<str> = ["roughness", "height_mm", "normal"]
-        fields.push(SurfaceField { id: "micrograin", unit: "ratio", default_value: "0", bounds: [0.0,1.0], changes_mask: true, channels: grain.clone() })
-        fields.push(SurfaceField { id: "micrograin_mm", unit: "mm", default_value: if metal { "0.35" } else { "0.6" },
+        let strength = match family { "abs" => "0.75", "acrylic" => "0.08", "polypropylene" => "0.45", _ => "0" }
+        fields.push(SurfaceField { id: "micrograin", unit: "ratio", default_value: strength, bounds: [0.0,1.0], changes_mask: true, channels: grain.clone() })
+        fields.push(SurfaceField { id: "micrograin_mm", unit: "mm", default_value: if metal || plastic { "0.35" } else { "0.6" },
             bounds: [0.1,4.0], changes_mask: true, channels: grain.clone() })
         fields.push(SurfaceField { id: "micrograin_seed", kind: "u64_or_auto", unit: "integer", default_value: "auto", changes_mask: true, channels: grain })
-        fields.push(SurfaceField { id: "micrograin_depth_mm", unit: "mm", default_value: if metal { "0.01" } else { "0.03" },
+        fields.push(SurfaceField { id: "micrograin_depth_mm", unit: "mm", default_value: if metal || plastic { "0.01" } else { "0.03" },
             bounds: [0.0,0.06], channels: ["height_mm", "normal"] })
     }
     let allowed: Vec<str> = ["family"]
@@ -158,9 +182,9 @@ priv fn finish_recipe(source: str) -> FinishRecipe fails { Invalid } {
         f.effective = raw
     }
     if full.len() > 65536 { fail problem("E_INPUT", ("bytes", "${full.len()}"), "expanded recipe exceeds 65536 bytes", []) }
-    let scale = if family == "mineral" || family == "travertine" { 1.25 } else { 0.4 }
+    let scale = if detail == "pores" || detail == "cells" || family == "travertine" { 1.25 } else { 0.4 }
     let amount = numbers.lookup(control) ?? 0.0
-    FinishRecipe { kind, family, detail, control, seed, locked, base, height_scale_mm: scale, vertical,
+    FinishRecipe { kind, family, detail, control, seed, locked, base, height_scale_mm: scale, vertical, product: product_settings(numbers),
         brush_mm: numbers.lookup("brush_mm") ?? 0.0, machining: numbers.lookup("machining") ?? 0.0,
         machining_mm: numbers.lookup("machining_mm") ?? 0.0,
         vein_spacing_mm: numbers.lookup("vein_spacing_mm") ?? 0.0, branching: numbers.lookup("branching") ?? 0.0,
@@ -210,7 +234,7 @@ priv fn material_layer(r: FinishRecipe, id: str, mask: str, invert: bool, primar
     let fields: Vec<str> = []
     let channels: Vec<str> = []
     for f in r.fields {
-        if f.id == "mask_locked" { continue }
+        if f.channels.is_empty() { continue }
         let belongs = if f.id == "color" || f.id == r.control { id == r.control }
             else if f.id.starts_with("micrograin") { id == "micrograin" } else { id == r.detail }
         if !belongs { continue }
@@ -259,6 +283,7 @@ priv fn sample_surface(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
         .Marble => marble_point(r,u,v),
         .Granite => granite_point(r,u,v),
         .Travertine => travertine_point(r,u,v),
+        .Product => product_point(r,u,v),
     }
 }
 

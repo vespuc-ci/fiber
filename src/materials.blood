@@ -18,6 +18,7 @@ priv fn material_aliases(control: str) -> Vec<Alias> {
     finish.insert("matte", "0")
     finish.insert("satin", "0.5")
     finish.insert("glossy", "1")
+    if control == "gloss" { finish.insert("soft-touch", "0.15") }
     let target = if control.is_empty() { "polish" } else { control.clone() }
     let aliases: Vec<Alias> = [Alias { id: "finish", target, values: finish }]
     if control.is_empty() {
@@ -76,6 +77,17 @@ priv fn surface_rule(f: SurfaceField) -> str {
         "crystal_mm" => "Approximate spacing of mineral grains in the slab.",
         "cavity_density" => "Concentration of openings along bedding planes. Zero closes all cavities.",
         "color" => "Six sRGB hex digits, optionally prefixed with #.",
+        "transmission" => "Transmission weight for the target shader, not opacity or a PNG channel.",
+        "ior" => "Index of refraction for the target shader. Does not change the surface maps.",
+        "thickness_mm" => "Bulk thickness for the target shader, not surface displacement.",
+        "resin" => "Higher values smooth the resin finish without moving the underlying weave.",
+        "pore_pitch_mm" => "Approximate spacing of follicles or embossed pebbles.",
+        "mold_mm" => "Mold impression spacing, independent of fine grain pitch.",
+        "cell_mm" => "Spacing of grip pads, dimples or foam cells.",
+        "porosity" => "Foam opening control, not a measured void fraction. Zero closes the cells.",
+        "relief_mm" => "Relief amplitude. Zero flattens the surface without changing the mask.",
+        "tow_mm" => "Bundle pitch rounded to fit whole weave repeats across the tile.",
+        "gloss" => "Higher values lower molded plastic roughness. Soft-touch describes finish only.",
         _ => "Bounds are inclusive.",
     }
     if f.changes_mask { rule.push(" Edits require mask_locked = false.") }
