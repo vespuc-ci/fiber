@@ -40,8 +40,12 @@ priv fn grain_finish(r: FinishRecipe, u: f64, v: f64, point: SurfacePoint, rough
 // cell boundaries, wrapping only the identity and not the local distance.
 priv fn pore_cells(seed: u64, u: f64, v: f64, mm: f64, pockets: f64) -> (f64, f64) {
     let n = surface_period(mm / 1.85)
-    let pitch = mm / n.to_f64()
-    let x = (1.0 + u) * n.to_f64()
+    pore_grid(seed,u,v,n,n,mm/n.to_f64(),pockets)
+}
+
+// Fewer columns elongate each opening while preserving the vertical pitch.
+priv fn pore_grid(seed: u64, u: f64, v: f64, columns: u64, n: u64, pitch: f64, pockets: f64) -> (f64, f64) {
+    let x = (1.0 + u) * columns.to_f64()
     let y = (1.0 + v) * n.to_f64()
     // The ellipse metric is at least (1 - sqrt(2)*0.3) times squared
     // distance, so even the largest opening fits inside 1.4 mm.
@@ -50,7 +54,7 @@ priv fn pore_cells(seed: u64, u: f64, v: f64, mm: f64, pockets: f64) -> (f64, f6
     let depth = 0.0
     for j in (y - reach).to_u64()..=(y + reach).to_u64() {
         for i in (x - reach).to_u64()..=(x + reach).to_u64() {
-            let id = (j % n) * 16384 + i % n
+            let id = (j % n) * 16384 + i % columns
             let opening = pockets - jitter(seed ^ 103, id)
             if opening <= 0.0 { continue }
             let t = 0.5 + 0.5 * jitter(seed ^ 107, id)

@@ -1,5 +1,44 @@
 namespace fiber
 
+priv fn bare_fields(family: str) -> Vec<SurfaceField> {
+    // Starting finishes: brushed sheet, fine extrusion, rolled stock and
+    // milled hardware. All four use the same adjustable tool model.
+    let (spacing, strength, feed) = match family {
+        "aluminium" => ("0.16", "0.06", "0.75"),
+        "copper" => ("0.36", "0", "1.5"),
+        "brass" => ("0.22", "0.65", "0.85"),
+        _ => ("0.28", "0.18", "1.25"),
+    }
+    [SurfaceField { id: "brush_direction", kind: "enum", unit: "axis", default_value: "horizontal",
+        choices: ["horizontal", "vertical"], changes_mask: true, channels: ["base_color", "roughness", "height_mm", "normal"] },
+     structure_field("brush_mm", "mm", spacing, 0.08, 1.0),
+     structure_field("machining", "ratio", strength, 0.0, 1.0),
+     structure_field("machining_mm", "mm", feed, 0.25, 5.0)]
+}
+
+// Abrasive tracks fade independently along the feed. A cutter leaves a
+// shallower flank and a sharp return at each pass, with a little runout.
+priv fn bare_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let (along, cross) = if r.vertical { (v,u) } else { (u,v) }
+    let mm = r.tile_mm
+    let runs = surface_period(mm / 13.0)
+    let lanes = surface_period(mm / r.brush_mm)
+    let t = along * runs.to_f64()
+    let drift = noise(r.seed ^ 701, t, runs)
+    let track = cross + 0.18 * drift / lanes.to_f64()
+    let coarse = filaments(r.seed ^ 709, track, lanes, t, runs)
+    let fine = filaments(r.seed ^ 719, track + 0.23 / lanes.to_f64(), lanes * 3, 3.0*t, runs * 3)
+    let brush = smooth(std.f64.clamp(0.48 + 0.52*coarse + 0.32*fine, 0.0, 1.0))
+    let passes = surface_period(mm / r.machining_mm)
+    let phase = frac(cross * passes.to_f64() + 0.07*drift + 0.5*jitter(r.seed,727))
+    let cut = r.machining * smooth(std.f64.minimum(phase/0.82, (1.0-phase)/0.18))
+    let mask = brush + (1.0-brush)*cut
+    let gain = 1.0 - 0.095*mask
+    let dye = Color { r: r.base.r*gain, g: r.base.g*gain, b: r.base.b*gain }
+    SurfacePoint { mask, dye, metallic: 1.0, roughness: 0.51 - 0.44*r.amount + 0.18*mask,
+        height_mm: 0.08 - 0.009*brush - 0.024*cut }
+}
+
 // A drag may catch at several points. The thinner tracks follow the same
 // curved path, but start and release at different positions along it.
 priv fn metal_drag(key: u64, dx: f64, dy: f64) -> f64 {

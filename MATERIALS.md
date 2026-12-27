@@ -31,6 +31,32 @@ Edit `source.fiber` using `schema` and `edit` for cloth, or `surface check` and 
 
 The variation seed selects the sheen values; the material seed keeps the weave fixed. `--vary` uses the same ranges as `explore` (`schema --json` → `inspection.vary`), but writes final maps for 1–24 members. Each member has a standalone `recipe.fiber`. Edit a named variant in the collection's `source.fiber` to keep its siblings unchanged.
 
+## Wood, bare metal and stone
+
+Each name below is a complete starting recipe: use `family = oak` in a file or `generate oak` directly. Try the settings on a fresh bake, then edit its `source.fiber`. Spacings are approximate: whole passes, rings or cells must fit the repeating tile.
+
+```sh
+./out/csfiber generate oak "$work/table" 512 --set cut=quarter --set knot_mm=4
+./out/csfiber generate steel "$work/panel" 512 --set brush_direction=vertical --set finish=glossy
+./out/csfiber generate marble "$work/counter" 512 --set branching=0.9 --set vein_spacing_mm=35
+```
+
+| Starting material | Structure to inspect | Try with `--set` |
+|---|---|---|
+| `oak` | Open vessels grouped along the earlywood of a tabletop | `cut=quarter` |
+| `walnut` | Finer vessels and flowing grain | `grain_flow=0.3` |
+| `pine` | Growth bands bending around a knot | `knot_mm=8` |
+| `plywood` | Alternating veneer ends on a cut edge | `ply_mm=2` |
+| `steel` | Brushed appliance panel | `brush_direction=vertical` |
+| `aluminium` | Fine tracks on an extrusion | `brush_mm=0.23` |
+| `copper` | Rolled sheet without tool passes | `machining=0.4` |
+| `brass` | Milled hardware | `machining_mm=1.6` |
+| `marble` | Secondary veins separating from the main veins of a counter | `branching=0` to remove forks |
+| `granite` | Mica clusters among lighter grains | `crystal_mm=4` |
+| `travertine` | Elongated cavities along the bedding planes | `cavity_density=0.35` |
+
+`varnish` on wood and `polish` on metal and stone change roughness, not placement. On oak and pine, `seed` places the knot, `knot_mm=0` removes it, and `cut` selects `flat` or `quarter`. Bare metals have full metallic coverage. Their directional marks affect relief and roughness, not a separate optical anisotropy channel. `color` changes the metal tint or stone base without moving the pattern. Use `painted_metal` for a coating over exposed steel.
+
 ## Recolor painted metal
 
 This changes the paint without moving the scratches. Run from the repository root after [building Fiber](README.md#build). The example uses `jq` to read JSON.
@@ -85,7 +111,7 @@ Use `--scope variant --variant twill` with `edit` to target just that member. A 
 
 Use `manifest.json` to find the files, color spaces and physical repeats. A larger pixel size resolves more detail; it does not enlarge the pattern.
 
-- Decode `albedo.png` as sRGB. Treat the other maps as linear data. Surface masks (`grain`, `scratches`, `pores`, `micrograin`) are for editing, not another multiplier on the finished material.
+- Decode `albedo.png` as sRGB. Treat the other maps as linear data. Surface masks (for example `grain`, `brush`, `veins` and `micrograin`) are for editing, not another multiplier on the finished material.
 - Use the tangent-space OpenGL +Y normal, or drive displacement from the 16-bit height. Using both at full strength doubles the relief. Height in millimetres is the normalized sample times `height_scale_mm`.
 - For woven cloth, `axis.png` encodes signed anisotropy. Decode `(255 * sample - 128) / 127` after filtering. Magnitude gives strength; positive follows warp (V), negative follows weft (U).
 - With `--profile layered`, multiply linear albedo by the field and fiber gains. Each gain is `1 + (byte - 128) / 255`, where byte 128 is neutral. When one UV unit spans one weave tile, sample each layer at `UV * tile_mm / repeat_mm` with repeat wrapping. The field spans multiple weave tiles.

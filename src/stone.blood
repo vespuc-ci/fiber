@@ -1,0 +1,99 @@
+namespace fiber
+
+// Follow the same folded seam on both sides of a fork. The offset grows
+// from zero, then rejoins the parent as the local opening closes.
+priv fn marble_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let mm = r.tile_mm
+    let key = r.seed
+    let dust = surface_field(key ^ 17,u,v,mm/0.34,field)
+    let fine = surface_field(key ^ 19,u,v,mm/1.6,field)
+    let fold = surface_field(key ^ 23,u,v,mm/7.0,field)
+    let cloud = surface_field(key ^ 29,u+2.0*fold/mm,v,mm/23.0,field)
+    let n = surface_period(mm/r.vein_spacing_mm)
+    let pitch = mm/n.to_f64()
+    let rise = surface_period(n.to_f64()*0.43)
+    let sweep = surface_field(key ^ 37,u+v,v,mm/44.0,field)
+    let drift = 0.44*pitch*sweep + 8.5*cloud + 2.4*fold + 0.39*fine + 0.11*dust
+    let path = (u*n.to_f64() + v*rise.to_f64()) * pitch + drift
+    let gap = surface_field(key ^ 31,u,v,mm/13.0,field)
+    let opening = std.f64.maximum(0.0, gap + 0.25 + 0.15*fold)
+    let offset = r.branching * opening * std.f64.minimum(6.0,0.28*pitch)
+    let d = std.f64.abs(frac(path/pitch + 0.5) - 0.5) * pitch
+    let branch = std.f64.abs(frac((path-offset)/pitch + 0.5) - 0.5) * pitch
+    let width = 0.80 + 0.38*fold + 0.21*fine
+    let main = smooth(std.f64.maximum(0.0,1.0-d/width))
+    let hair = smooth(std.f64.maximum(0.0,1.0-branch/(0.45*width)))
+    let vein = std.f64.maximum(main,0.79*hair)
+    let halo = smooth(std.f64.maximum(0.0,1.0-d/(4.8*width)))
+    let tone = (1.0 + 0.12*cloud + 0.055*fold + 0.035*fine + 0.03*dust) * (1.0-0.21*halo)
+    let dye = Color { r: mix(r.base.r*tone,0.10,vein), g: mix(r.base.g*tone,0.11,vein), b: mix(r.base.b*tone,0.12,vein) }
+    SurfacePoint { mask: vein, dye, metallic: 0.0, roughness: 0.59 - 0.48*r.amount + 0.12*vein + 0.045*dust,
+        height_mm: 0.12 + 0.003*dust - 0.012*vein }
+}
+
+// Jittered crystal sites wrap by identity. The nearest two distances give
+// the narrow recessed contact between grains; a larger field groups minerals.
+priv fn granite_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let mm = r.tile_mm
+    let key = r.seed
+    let n = surface_period(mm/r.crystal_mm)
+    let count = n.to_f64()
+    let grit = surface_field(key ^ 41,u,v,mm/0.26,field)
+    let dx = surface_field(key ^ 43,u,v,count*2.7,field)
+    let dy = surface_field(key ^ 47,u,v,count*2.7,field)
+    // Displace sites over several crystals to break up lattice rows, then
+    // fracture their edges on the smaller scale of inclusions.
+    let fold = surface_field(key ^ 73,u,v,count/2.5,field)
+    let shear = surface_field(key ^ 79,u,v,count/2.5,field)
+    let x = (1.0 + frac(u+(0.76*fold + 0.21*dx + 0.09*grit)/count)) * count
+    let y = (1.0 + frac(v+(0.76*shear + 0.21*dy - 0.06*grit)/count)) * count
+    let first = 10.0
+    let second = 10.0
+    let site: u64 = 0
+    for j in (y.to_u64()-1)..=(y.to_u64()+1) {
+        for i in (x.to_u64()-1)..=(x.to_u64()+1) {
+            let id = (j%n)*16384 + i%n
+            let a = x - i.to_f64() - 0.5 - 0.30*jitter(key ^ 53,id)
+            let b = y - j.to_f64() - 0.5 - 0.30*jitter(key ^ 59,id)
+            let distance = a*a + b*b
+            if distance < first {
+                second = first
+                first = distance
+                site = id
+            } else { second = std.f64.minimum(second,distance) }
+        }
+    }
+    let contact = smooth(std.f64.maximum(0.0,1.0-(second-first)*8.0))
+    let cluster = surface_field(key ^ 61,u,v,count/4.0,field)
+    let mineral = jitter(key ^ 67,site) + 0.62*cluster + 0.23*dx + 0.16*grit
+    let mica = smooth(std.f64.clamp((-mineral-0.40)*4.0,0.0,1.0))
+    let quartz = smooth(std.f64.clamp((mineral-0.12)*3.0,0.0,1.0))
+    let tone = (1.0 + 0.24*jitter(key ^ 71,site) + 0.22*grit - 0.17*contact) * (1.0-0.90*mica)
+    let dye = Color { r: mix(r.base.r,0.68,quartz)*tone, g: mix(r.base.g,0.67,quartz)*tone, b: mix(r.base.b,0.64,quartz)*tone }
+    SurfacePoint { mask: mica, dye, metallic: 0.0, roughness: 0.60 - 0.46*r.amount + 0.14*mica - 0.05*quartz + 0.07*grit,
+        height_mm: 0.14 + 0.009*grit + 0.008*quartz - 0.015*mica - 0.014*contact }
+}
+
+// Vein-cut travertine: openings stretch along the bedding planes. Compress
+// the horizontal cell count to an integer so the cavities still wrap.
+priv fn travertine_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let mm = r.tile_mm
+    let key = r.seed
+    let grit = surface_field(key ^ 79,u,v,mm/0.31,field)
+    let ripple = surface_field(key ^ 83,u,v,mm/5.0,field)
+    let bends = surface_period(mm/24.0)
+    let bend = noise(key ^ 89,u*bends.to_f64(),bends)
+    let y = frac(v + (1.6*bend + 0.38*ripple + 0.09*grit)/mm)
+    let run = surface_period(mm/21.0)
+    let bed = filaments(key ^ 97,y,surface_period(mm/3.5),u*run.to_f64(),run)
+    let band = filaments(key ^ 101,y,surface_period(mm/0.64),u*run.to_f64()*2.0,run*2)
+    let pockets = -1.0 + r.cavity_density * (2.1 + 1.55*bed + 0.64*ripple)
+    let cells = surface_period(mm/1.85)
+    let columns = surface_period(cells.to_f64()/2.6)
+    let x = frac(u + (1.8*ripple + 0.29*grit)/mm)
+    let (mask, depth) = pore_grid(key,x,y,columns,cells,mm/cells.to_f64(),pockets)
+    let tone = (1.0 + 0.23*bed + 0.13*band + 0.07*grit) * (1.0 - 0.63*mask)
+    let dye = Color { r: r.base.r*tone, g: r.base.g*tone, b: r.base.b*tone }
+    SurfacePoint { mask, dye, metallic: 0.0, roughness: mix(0.76 - 0.50*r.amount + 0.08*band,0.94,mask),
+        height_mm: 1.10 + 0.018*band + 0.009*grit - r.pore_depth_mm*depth }
+}
