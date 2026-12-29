@@ -35,6 +35,7 @@ priv struct FinishRecipe {
     product: ProductSettings,
     layout: LayoutSettings, joint_color: Color, joint_roughness: f64, extra: str,
     scratch_key: u64, rust: f64, rust_seed: u64,
+    contact: Contact,
     family: str, detail: str, control: str, seed: u64, locked: bool, amount: f64,
     base: Color, tile_mm: f64, height_scale_mm: f64,
     grain_mm: f64, grain_flow: f64, scratch_density: f64, pore_depth_mm: f64,
@@ -235,6 +236,14 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
         for f in layout_fields() { fields.push(f.clone()) }
     }
     for f in texture_fields() { fields.push(f.clone()) }
+    let contact_supported = metal || family == "abs"
+    let contact_authored = false
+    if contact_supported {
+        for f in contact_fields(metal) {
+            if parsed.values.contains(f.id) { contact_authored = true }
+            fields.push(f.clone())
+        }
+    }
     let allowed: Vec<str> = ["family"]
     for f in fields { allowed.push(f.id.clone()) }
     for key in parsed.values.keys_view() {
@@ -245,6 +254,7 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
     let seed: u64 = 0
     let layout_seed: u64 = 0
     let scratch_seed: Option<u64> = .None
+    let contact_seed: Option<u64> = .None
     let rust_seed: u64 = 0
     let pattern = parsed.values.lookup("layout") ?? "none"
     let grain_seed: Option<u64> = .None
@@ -273,6 +283,7 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
                 if f.id == "seed" { seed = value }
                 else if f.id == "layout_seed" { layout_seed = value }
                 else if f.id == "scratch_seed" { scratch_seed = .Some(value) }
+                else if f.id == "contact_seed" { contact_seed = .Some(value) }
                 else if f.id == "rust_seed" { rust_seed = value }
                 else { grain_seed = .Some(value) }
             }
@@ -294,7 +305,7 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
         else if f.id == "cut" { quarter = raw == "quarter" }
         if pattern == "none" && placement_field(f.id) && f.id != "layout" {
             if parsed.values.contains(f.id) { fail problem("E_VALUE", (f.id.clone(),raw), "choose a layout first", ["layout = grid"]) }
-        } else { full.push("${f.id} = $raw\n") }
+        } else if contact_authored || !contact_supported || !contact_field(f.id) { full.push("${f.id} = $raw\n") }
         f.effective = raw
     }
     if full.len() > 65536 { fail problem("E_INPUT", ("bytes", "${full.len()}"), "expanded recipe exceeds 65536 bytes", []) }
@@ -309,6 +320,14 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
     }
     let amount = numbers.lookup(control) ?? 0.0
     let rust = numbers.lookup("rust") ?? 0.0
+    let contact = resolve_contact(numbers,contact_seed ?? seed,contact_authored)
+    if !contact.effects.is_empty() {
+        for f in fields {
+            if f.kind == "png" && f.effective != "none" {
+                fail problem("E_INPUT", (f.id.clone(),f.effective.clone()), "external PNG inputs cannot be combined with active contact effects", ["none"])
+            }
+        }
+    }
     let scratch_density = numbers.lookup("scratch_density") ?? 0.0
     if rust > 0.0 && scratch_density == 0.0 {
         fail problem("E_VALUE", ("rust","$rust"), "rust requires exposed steel; increase scratch_density or disable rust", ["0"])
@@ -319,6 +338,7 @@ priv fn resolve_finish(source: str, extensions: bool) -> FinishRecipe fails { In
         layout: placement(pattern,numbers,layout_seed,parsed.values.lookup("layout_direction") == .Some("horizontal"))?,
         joint_color, joint_roughness: numbers.lookup("joint_roughness") ?? 0.0,
         extra, rust, rust_seed, scratch_key: scratch_seed ?? seed,
+        contact,
         mortar_mm: numbers.lookup("mortar_mm") ?? 0.0, aggregate_mm: numbers.lookup("aggregate_mm") ?? 0.0,
         body_mm: numbers.lookup("body_mm") ?? 0.0, frost_mm: numbers.lookup(if kind is .Specialty { "detail_mm" } else { "frost_mm" }) ?? 0.0,
         fiber_mm: numbers.lookup("fiber_mm") ?? 0.0,
@@ -357,6 +377,7 @@ priv fn finish_edit(source: str, r: FinishRecipe, request: Edit) -> Candidate fa
             let changed = match f.id {
                 "seed" => r.seed != next.seed,
                 "micrograin_seed" => r.micrograin_key != next.micrograin_key || (f.effective == "auto") != (request.value == "auto"),
+                "contact_seed" => r.contact.key != next.contact.key || (f.effective == "auto") != (request.value == "auto"),
                 _ => if f.kind == "number" { decimal(f.id,f.effective)? != decimal(f.id,request.value)? }
                     else { f.effective != request.value },
             }
@@ -372,6 +393,7 @@ priv fn material_layer(r: FinishRecipe, id: str, mask: str, invert: bool, primar
     let channels: Vec<str> = []
     for f in r.fields {
         if f.channels.is_empty() || (f.kind == "png" && f.effective == "none") { continue }
+        if contact_field(f.id) { continue }
         let belongs = if placement_field(f.id) { id == "joint" }
             else if f.id.starts_with("scratch_") { id == "scratches" }
             else if f.id == "rust" || f.id == "rust_seed" { id == "rust" }
@@ -416,22 +438,34 @@ priv fn surface_plan(r: FinishRecipe, source: str, n: u64, baked: bool) -> Surfa
         stack.push(material_layer(r,r.extra,file,false,primary))
         maps.push(Layer { role: "mask", file, purpose: "coverage", pixels: n, repeat_mm: mm, compose: "authoring_only" })
     }
-    // Expose optional inputs in discovery without changing input-free manifests.
+    for effect in r.contact.effects {
+        let id = contact_id(effect.kind)
+        let file = "$id.png"
+        stack.push(MaterialLayer { id: id.clone(), mask: file.clone(), invert: false, locked: r.locked,
+            channels: contact_channels(effect.kind,metal), field: id.clone(), fields: [id,"contact_seed"] })
+        maps.push(Layer { role: "mask", file, purpose: "contact_placement", pixels: n, repeat_mm: mm, compose: "authoring_only" })
+    }
+    // Expose optional fields in discovery without rewriting pre-contact bakes.
     let fields: Vec<SurfaceField> = []
     for f in r.fields {
         if stack[1].invert && f.id == "input_mask" && f.effective != "none" { stack[1].coverage = f.effective.clone() }
-        if !baked || f.kind != "png" || f.effective != "none" { fields.push(f.clone()) }
+        if baked && ((f.kind == "png" && f.effective == "none") || (!r.contact.authored && contact_field(f.id))) { continue }
+        fields.push(f.clone())
     }
     SurfacePlan { version: VERSION, family: r.family.clone(), seed: "${r.seed}", finish: r.amount, tile_mm: mm,
         height_scale_mm: r.height_scale_mm, fields, pixels: n, baked, revision: surface_revision(source)?, material_layers: stack, layers: maps }
 }
 
-priv struct SurfacePoint { mask: f64, dye: Color, roughness: f64, metallic: f64, height_mm: f64, grain_mask: f64 = 0.0, extra_mask: f64 = 0.0 }
+priv struct SurfacePoint { mask: f64, dye: Color, roughness: f64, metallic: f64, height_mm: f64, grain_mask: f64 = 0.0, extra_mask: f64 = 0.0,
+    contact: ContactCoverage = ContactCoverage {} }
 
 priv fn sample_surface(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
     if r.layout.pattern != "none" { return composed_point(r,u,v) }
-    if r.extra == "scratches" { return scratched_abs(product_point(r,u,v),r.scratch_key,r.tile_mm,r.scratch_density,u,v) }
-    substrate_point(r,u,v)
+    let point = if r.extra == "scratches" {
+        scratched_abs(product_point(r,u,v),r.scratch_key,r.tile_mm,r.scratch_density,u,v)
+    } else { substrate_point(r,u,v) }
+    if r.contact.effects.is_empty() { return point }
+    contact_point(move point,r,frac(u),frac(v))
 }
 
 priv fn substrate_point(r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
@@ -500,7 +534,7 @@ priv fn surface_command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Inva
             if std.json.encode(plan) != raw { fail bad_manifest(dir) }
         }
         // Pre-layout and pre-wear plans must match the exact earlier inventory.
-        if std.json.encode(plan) != raw && (r.kind is .Wood || r.kind is .Ceramic || r.kind is .Coated || r.family == "abs") {
+        if std.json.encode(plan) != raw && !r.contact.authored && (r.kind is .Wood || r.kind is .Ceramic || r.kind is .Coated || r.family == "abs") {
             r = resolve_finish(source,false)?
             plan = surface_plan(r,source,saved.pixels,true)?
             native = plan.layers.clone()
@@ -509,11 +543,12 @@ priv fn surface_command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Inva
         // Reconstruct that exact pair of files, never trust saved layer paths.
         let full = r.full.clone()
         if std.json.encode(plan) != raw {
-            if r.family != "walnut" && r.family != "painted_metal" && r.family != "mineral" { fail bad_manifest(dir) }
+            if r.contact.authored || (r.family != "walnut" && r.family != "painted_metal" && r.family != "mineral") { fail bad_manifest(dir) }
             full = "family = ${r.family}\n"
             plan.fields.clear()
             for f in r.fields {
                 if f.kind == "png" { continue }
+                if contact_field(f.id) { continue }
                 if f.id.starts_with("micrograin") {
                     if r.local.contains(f.id) { fail bad_manifest(dir) }
                     continue
