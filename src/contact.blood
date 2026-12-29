@@ -1,0 +1,170 @@
+namespace fiber
+
+@derive(Copy)
+priv enum ContactKind { Dust, Dirt, Fingerprints, Grease }
+
+@derive(Copy)
+priv struct ContactEffect { kind: ContactKind, strength: f64 }
+priv struct Contact { key: u64, effects: Vec<ContactEffect>, authored: bool }
+@derive(Copy)
+priv struct ContactCoverage { dust: f64 = 0.0, dirt: f64 = 0.0, fingerprints: f64 = 0.0, grease: f64 = 0.0 }
+
+// Substrate -> dust -> dirt -> fingerprint residue -> smeared oil.
+priv fn contact_kinds() -> Vec<ContactKind> { [.Dust, .Dirt, .Fingerprints, .Grease] }
+
+priv fn contact_id(kind: ContactKind) -> str {
+    match kind { .Dust => "dust", .Dirt => "dirt", .Fingerprints => "fingerprints", .Grease => "grease" }
+}
+
+priv fn contact_field(id: str) -> bool {
+    if id == "contact_seed" { return true }
+    for kind in contact_kinds() { if id == contact_id(kind) { return true } }
+    false
+}
+
+priv fn contact_channels(kind: ContactKind, metal: bool) -> Vec<str> {
+    let channels: Vec<str> = ["base_color", "roughness"]
+    if kind is .Dust || kind is .Dirt {
+        channels.push("height_mm")
+        channels.push("normal")
+        if metal { channels.push("metallic") }
+    }
+    channels
+}
+
+priv fn contact_fields(metal: bool) -> Vec<SurfaceField> {
+    let fields: Vec<SurfaceField> = []
+    let placement: Vec<str> = ["coverage"]
+    for kind in contact_kinds() {
+        let channels = contact_channels(kind,metal)
+        for channel in channels { if !placement.contains(channel) { placement.push(channel.clone()) } }
+        fields.push(SurfaceField { id: contact_id(kind), unit: "ratio", default_value: "0", bounds: [0.0,1.0], channels })
+    }
+    fields.push(SurfaceField { id: "contact_seed", kind: "u64_or_auto", unit: "integer", default_value: "auto",
+        changes_mask: true, channels: placement })
+    fields
+}
+
+priv fn resolve_contact(numbers: Map<str, f64>, key: u64, authored: bool) -> Contact {
+    let effects: Vec<ContactEffect> = []
+    for kind in contact_kinds() {
+        let strength = numbers.lookup(contact_id(kind)) ?? 0.0
+        if strength > 0.0 { effects.push(ContactEffect { kind, strength }) }
+    }
+    Contact { key, effects, authored }
+}
+
+priv fn contact_coverage(point: ContactCoverage, kind: ContactKind) -> f64 {
+    match kind { .Dust => point.dust, .Dirt => point.dirt, .Fingerprints => point.fingerprints, .Grease => point.grease }
+}
+
+priv fn contact_ramp(x: f64) -> f64 {
+    smooth(std.f64.clamp(x,0.0,1.0))
+}
+
+priv fn dust_placement(key: u64, mm: f64, u: f64, v: f64) -> f64 {
+    let drift = surface_field(key ^ 101,u,v,mm/13.0,field)
+    let fine = surface_field(key ^ 113,u + 0.35*drift/mm,v,mm/0.75,field)
+    contact_ramp(0.1 + 1.3*fine + 0.6*drift)
+}
+
+priv fn dirt_placement(key: u64, mm: f64, u: f64, v: f64) -> f64 {
+    let bed = surface_field(key ^ 211,u,v,mm/17.0,field)
+    let patch = surface_field(key ^ 223,u,v + 1.4*bed/mm,mm/3.2,field)
+    let grit = surface_field(key ^ 227,u,v,mm/1.1,field)
+    return contact_ramp(2.4*bed + 0.95*patch - 0.22) * contact_ramp(0.65 + 0.7*grit)
+}
+
+// Each touch has an orientation, a finite pad and bowed ridges at 0.5 mm
+// pitch. Wrap site identities, not distances from each local pad centre.
+priv fn fingerprint_placement(key: u64, mm: f64, u: f64, v: f64) -> f64 {
+    let n = surface_period(mm / 26.0)
+    let pitch = mm / n.to_f64()
+    let x = (1.0 + u) * n.to_f64()
+    let y = (1.0 + v) * n.to_f64()
+    let reach = 15.0 / pitch
+    let coverage = 0.0
+    for row in (y-reach).to_u64()..=(y+reach).to_u64() {
+        for col in (x-reach).to_u64()..=(x+reach).to_u64() {
+            let id = (row%n)*256 + col%n
+            if jitter(key ^ 307,id) < -0.22 { continue }
+            let dx = (x-col.to_f64()-0.5)*pitch - 4.5*jitter(key ^ 311,id)
+            let dy = (y-row.to_f64()-0.5)*pitch - 4.5*jitter(key ^ 313,id)
+            if dx*dx + dy*dy >= 100.0 { continue }
+            let turn = 2.0*jitter(key ^ 317,id)
+            let inv = 1.0/std.f64.sqrt(1.0 + turn*turn)
+            let across = (dx - turn*dy)*inv
+            let along = (dy + turn*dx)*inv
+            let pad = 1.0 - across*across/42.25 - along*along/100.0
+            if pad <= 0.0 { continue }
+            let phase = frac(2.0*(along + across*across/19.0) + jitter(key ^ 331,id))
+            let ridge = contact_ramp(1.55 - 3.9*std.f64.abs(phase-0.5))
+            coverage = std.f64.maximum(coverage,contact_ramp(1.7*pad)*ridge)
+        }
+    }
+    coverage
+}
+
+priv fn grease_placement(key: u64, mm: f64, u: f64, v: f64) -> f64 {
+    let flow = surface_field(key ^ 401,u,v,mm/19.0,field)
+    let sweep = surface_field(key ^ 409,u,v + 2.0*u + 3.0*flow/mm,mm/11.0,field)
+    contact_ramp(1.28*sweep + 0.94*flow - 0.16)
+}
+
+// Deposit tints are linear reflectance. A deposit occupies some of the
+// remaining area: after both deposits, metal is M0*(1-w_dust)*(1-w_dirt).
+// Physical relief adds the two thin accumulations, independent of topmost color.
+priv fn contact_deposit(mut point: SurfacePoint, pigment: Color, roughness: f64, lift: f64, w: f64) {
+    point.dye = Color { r: mix(point.dye.r,pigment.r,w), g: mix(point.dye.g,pigment.g,w), b: mix(point.dye.b,pigment.b,w) }
+    point.roughness = mix(point.roughness,roughness,w)
+    point.metallic *= 1.0 - w
+    point.height_mm += w * lift
+}
+
+// Thin transparent films attenuate reflected color and modify roughness;
+// they do not deposit raised ridges or change the underlying metal coverage.
+priv fn contact_film(mut point: SurfacePoint, roughness: f64, attenuation: f64, w: f64) {
+    let transmission = 1.0 - w*attenuation
+    point.dye.r *= transmission
+    point.dye.g *= transmission
+    point.dye.b *= transmission
+    point.roughness = mix(point.roughness,roughness,w)
+}
+
+// Apply after wear, oxide and micrograin. Deposit coverage replaces, rather
+// than adds to, the exposed conductor. Authoring masks carry potential
+// placement, not strength-weighted or visible coverage after overlap.
+priv fn contact_point(move point: SurfacePoint, r: FinishRecipe, u: f64, v: f64) -> SurfacePoint {
+    let metal = r.kind is .Coated
+    let key = r.contact.key
+    let mm = r.tile_mm
+    for effect in r.contact.effects {
+        match effect.kind {
+            .Dust => {
+                let placement = dust_placement(key,mm,u,v)
+                point.contact.dust = placement
+                let w = effect.strength * placement * (if metal { 0.52 } else { 0.72 })
+                contact_deposit(mut point,Color { r: 0.34, g: 0.30, b: 0.24 },if metal { 0.79 } else { 0.92 },0.006,w)
+            },
+            .Dirt => {
+                let placement = dirt_placement(key,mm,u,v)
+                point.contact.dirt = placement
+                let w = effect.strength * placement * (if metal { 0.76 } else { 0.85 })
+                contact_deposit(mut point,Color { r: 0.105, g: 0.072, b: 0.043 },if metal { 0.85 } else { 0.96 },0.023,w)
+            },
+            .Fingerprints => {
+                let placement = fingerprint_placement(key,mm,u,v)
+                point.contact.fingerprints = placement
+                let w = effect.strength * placement * (if metal { 0.66 } else { 0.54 })
+                contact_film(mut point,if metal { 0.67 } else { 0.30 },if metal { 0.085 } else { 0.21 },w)
+            },
+            .Grease => {
+                let placement = grease_placement(key,mm,u,v)
+                point.contact.grease = placement
+                let w = effect.strength * placement * (if metal { 0.78 } else { 0.65 })
+                contact_film(mut point,if metal { 0.24 } else { 0.19 },if metal { 0.12 } else { 0.27 },w)
+            },
+        }
+    }
+    point
+}

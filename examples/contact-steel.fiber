@@ -1,0 +1,15 @@
+# Painted steel with exposed, partly oxidized scratches under contact residue.
+# This matches contact-abs.fiber's placement; the substrate response differs.
+# Dry deposits obscure metal without moving scratches or rust. Films do not
+# change metal coverage or height. Omit contact_seed (or use auto) to use seed.
+family = painted_metal
+seed = 42
+tile_mm = 100
+scratch_density = 0.8
+rust = 0.5
+rust_seed = 73
+dust = 0.6
+dirt = 0.55
+fingerprints = 0.8
+grease = 0.65
+contact_seed = 0

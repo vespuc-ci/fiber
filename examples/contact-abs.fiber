@@ -1,0 +1,14 @@
+# Molded ABS with dry deposits, handling marks and an oil smear.
+# Contact masks show placement independent of strength; zero omits the map.
+# Over bare or worn material: dust, then dirt, fingerprint residue and grease.
+# Deposits add shallow relief; the two films only affect color and roughness.
+# Active contact effects do not combine with external input PNGs.
+family = abs
+seed = 42
+tile_mm = 100
+scratch_density = 0.8
+dust = 0.6
+dirt = 0.55
+fingerprints = 0.8
+grease = 0.65
+contact_seed = 0

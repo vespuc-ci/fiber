@@ -1,5 +1,7 @@
 namespace fiber
 
+priv struct ContactMaskRows { kind: ContactKind, bytes: std.bytes.Bytes, sum: f64 = 0.0 }
+
 // Keep only requested planes. Normals need quantized relief, not a height PNG.
 priv fn export_rows(r: FinishRecipe, plan: SurfacePlan, native: Vec<Layer>, inputs: TextureInputs) -> Vec<Vec<u8>> fails { Invalid } {
     let n = plan.pixels
@@ -22,6 +24,12 @@ priv fn export_rows(r: FinishRecipe, plan: SurfacePlan, native: Vec<Layer>, inpu
     let grain = std.bytes.Bytes.with_capacity(if want_grain { h*(1*n+1) } else { 0 })
     let want_extra = files.contains("${r.extra}.png")
     let extra = std.bytes.Bytes.with_capacity(if want_extra { h*(1*n+1) } else { 0 })
+    let contacts: Vec<ContactMaskRows> = []
+    for effect in r.contact.effects {
+        if files.contains("${contact_id(effect.kind)}.png") {
+            contacts.push(ContactMaskRows { kind: effect.kind, bytes: std.bytes.Bytes.with_capacity(h*(n+1)) })
+        }
+    }
     let heights: Vec<u16> = Vec.with_capacity(if want_normal { h*n } else { 0 })
     for y in 0..h {
         if want_mask { mask.push_byte(0) }
@@ -31,6 +39,7 @@ priv fn export_rows(r: FinishRecipe, plan: SurfacePlan, native: Vec<Layer>, inpu
         if want_disp { disp.push_byte(0) }
         if want_grain { grain.push_byte(0) }
         if want_extra { extra.push_byte(0) }
+        for c in mut contacts { c.bytes.push_byte(0) }
         for x in 0..n {
             let total = SurfacePoint { mask: 0.0, dye: Color { r: 0.0, g: 0.0, b: 0.0 }, roughness: 0.0, metallic: 0.0, height_mm: 0.0 }
             for i in 0..4 {
@@ -46,6 +55,7 @@ priv fn export_rows(r: FinishRecipe, plan: SurfacePlan, native: Vec<Layer>, inpu
                 total.roughness += p.roughness
                 total.metallic += p.metallic
                 total.height_mm += p.height_mm
+                for c in mut contacts { c.sum += contact_coverage(p.contact,c.kind) }
             }
             if !plan.inputs.is_empty() { apply_textures(mut total,inputs,r,y*n+x) }
             if want_mask { mask.push_byte(quantize(total.mask*0.25)) }
@@ -54,6 +64,10 @@ priv fn export_rows(r: FinishRecipe, plan: SurfacePlan, native: Vec<Layer>, inpu
             if want_metal { metal.push_byte(quantize(total.metallic*0.25)) }
             if want_grain { grain.push_byte(quantize(total.grain_mask*0.25)) }
             if want_extra { extra.push_byte(quantize(total.extra_mask*0.25)) }
+            for c in mut contacts {
+                c.bytes.push_byte(quantize(c.sum*0.25))
+                c.sum = 0.0
+            }
             if want_disp || want_normal {
                 let code = (std.f64.clamp(total.height_mm*0.25/r.height_scale_mm,0.0,1.0)*65535.0+0.5).to_u16()
                 if want_disp { disp.push_u16_be(code) }
@@ -79,6 +93,10 @@ priv fn export_rows(r: FinishRecipe, plan: SurfacePlan, native: Vec<Layer>, inpu
     if want_normal { rows.push(std.bytes.Bytes.into_vec(move normal)) }
     if want_grain { rows.push(std.bytes.Bytes.into_vec(move grain)) }
     if want_extra { rows.push(std.bytes.Bytes.into_vec(move extra)) }
+    for c in mut contacts {
+        let bytes = std.mem.replace(mut c.bytes,std.bytes.Bytes.new())
+        rows.push(std.bytes.Bytes.into_vec(move bytes))
+    }
     if plan.delivery is .Some(out) { target_rows(mut rows,out.target,native,n,h)? }
     rows
 }
