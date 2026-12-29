@@ -1,0 +1,86 @@
+namespace fiber
+
+@derive(std.Json)
+priv struct SurfaceBatchMember { name: str, path: str, values: Map<str, str> }
+
+@derive(std.Json)
+priv struct SurfaceBatch {
+    schema: str = "fiber/surface-batch/1", version: str = VERSION, material: str,
+    ranges: Vec<Span>, variation_seed: str, material_seed: str, members: Vec<SurfaceBatchMember>
+}
+
+priv fn surface_vary_fields(r: FinishRecipe) -> Vec<str> {
+    let keys: Vec<str> = []
+    for f in r.fields {
+        // These pitches must divide the repeat exactly, so their domain is discrete.
+        if f.id == "piece_width_mm" || f.id == "piece_length_mm" { continue }
+        if f.kind == "number" && f.bounds.len() == 2 && f.bounds[0] < f.bounds[1] && f.choices.is_empty() { keys.push(f.id.clone()) }
+    }
+    keys
+}
+
+priv fn surface_batch(info: MaterialInfo, source: str, settings: Vec<str>, flags: Vec<str>, out: Delivery, dir: str) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    let base = finish_recipe(source)?
+    let keys = surface_vary_fields(base)
+    let opts = Options { size: out.width, count: 6, seed: 42, ranges: [] }
+    let seen: Set<str> = Set.new()
+    let i: u64 = 0
+    while i < flags.len() {
+        let flag = flags[i]
+        let value = flags[i+1]
+        i += 2
+        if flag != "--vary" && !seen.insert(flag.clone()) { fail usage(flags) }
+        if flag == "--count" {
+            opts.count = integer(flag,value)?
+            if opts.count < 1 || opts.count > 24 { fail problem("E_COUNT",(flag.clone(),value.clone()),"expected 1..24 samples",["6"]) }
+            continue
+        }
+        if flag == "--variation-seed" { opts.seed = integer(flag,value)?; continue }
+        let pair = value.split("=")
+        if pair.len() != 2 || !keys.contains(pair[0]) || !seen.insert(pair[0].clone()) { fail problem("E_VARY",("--vary",value.clone()),"expected a unique continuous field range",keys) }
+        let ends = pair[1].split(":")
+        if ends.len() != 2 { fail problem("E_VARY",("--vary",value.clone()),"expected KEY=MIN:MAX",[]) }
+        let low = decimal(pair[0],ends[0])?
+        let high = decimal(pair[0],ends[1])?
+        for f in base.fields {
+            if f.id == pair[0] && (low < f.bounds[0] || high > f.bounds[1] || low >= high) { fail problem("E_RANGE",(pair[0].clone(),pair[1].clone()),"range must fit inclusive field bounds and MIN < MAX",[]) }
+        }
+        for setting in settings {
+            let parts = setting.split("=")
+            let key = parts[0].trim()
+            for alias in info.aliases { if alias.id == key { key = alias.target.clone() } }
+            if key == pair[0] { fail problem("E_DUPLICATE",(key,value.clone()),"cannot set and vary the same field",[]) }
+        }
+        opts.ranges.push(Span { key: pair[0].clone(), low, high })
+    }
+    if opts.ranges.is_empty() { fail problem("E_VARY",("--vary",""),"choose at least one range",keys) }
+    // A fresh batch may set placement before the default lock takes effect.
+    if base.locked && base.local.contains("mask_locked") {
+        for span in opts.ranges {
+            for f in base.fields {
+                if f.id == span.key && f.changes_mask {
+                    fail problem("E_LOCKED",(span.key.clone(),"${span.low}:${span.high}"),"surface masks are locked",["mask_locked = false"])
+                }
+            }
+        }
+    }
+    let members: Vec<SurfaceBatchMember> = []
+    let sources: Vec<str> = []
+    for index in 0..opts.count {
+        let values = draws(opts,index)
+        let text = source.clone()
+        for key in values.keys_view() { text.push("$key = ${token(values,key)?}\n") }
+        let _ = surface_output(text,out,false,"","")?
+        let name = if index < 9 { "v0${index+1}" } else { "v${index+1}" }
+        members.push(SurfaceBatchMember { name: name.clone(), path: name, values })
+        sources.push(text)
+    }
+    let seed = ""
+    for f in base.fields { if f.id == "seed" { seed = f.effective.clone() } }
+    let batch = SurfaceBatch { material: info.name.clone(), ranges: opts.ranges, variation_seed: "${opts.seed}", material_seed: seed, members }
+    std.sys.Fs.create_dir(dir)?
+    for index in 0..sources.len() { let _ = surface_output(sources[index],out,true,std.path.join(dir,batch.members[index].path),"")? }
+    let json = std.json.encode(batch)
+    std.sys.write_text(std.path.join(dir,"manifest.json"),json)?
+    json
+}

@@ -46,7 +46,7 @@ priv fn semantic_setting(aliases: Vec<Alias>, key: str, value: str) -> Option<(s
 @derive(std.Json)
 priv struct MaterialInfo {
     version: str = VERSION, name: str, kind: str, example: str, effective: Map<str, str>,
-    fields: Vec<str>, aliases: Vec<Alias>
+    fields: Vec<str>, aliases: Vec<Alias>, @std.Json(omit_empty) vary: Vec<str> = []
 }
 
 @derive(std.Json)
@@ -181,6 +181,7 @@ priv fn material_info(name: str, params: Vec<Parameter>) -> MaterialInfo needs {
     let example = if cloth { "preset = $name" } else { "family = $name" }
     let control = ""
     let effective: Map<str, str> = Map.new()
+    let vary: Vec<str> = []
     if cloth {
         let trace = Trace {}
         let refs: Map<str, str> = Map.new()
@@ -191,13 +192,14 @@ priv fn material_info(name: str, params: Vec<Parameter>) -> MaterialInfo needs {
     } else {
         let r = finish_recipe(example)?
         control = r.control.clone()
+        vary = surface_vary_fields(r)
         for f in r.fields {
             ids.push(f.id.clone())
             effective.insert(f.id.clone(), f.effective.clone())
         }
     }
     let kind = if cloth { "cloth" } else { "surface" }
-    MaterialInfo { name: name.clone(), kind, example, effective, fields: ids, aliases: material_aliases(control) }
+    MaterialInfo { name: name.clone(), kind, example, effective, fields: ids, aliases: material_aliases(control), vary }
 }
 
 priv fn describe_material(name: str, id: str, params: Vec<Parameter>, json: bool) -> str needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
@@ -294,7 +296,6 @@ priv fn generate(args: Vec<str>, params: Vec<Parameter>) -> str needs { std.sys.
             output.push(args[i].clone())
             output.push(value.clone())
         } else if args[i] == "--vary" || args[i] == "--count" || args[i] == "--variation-seed" {
-            if !cloth { fail problem("E_VARY", (args[i].clone(), value.clone()), "batches require a cloth material", fabrics()) }
             variations.push(args[i].clone())
             variations.push(value.clone())
         } else if args[i] == "--profile" && profile.is_empty() {
@@ -304,7 +305,11 @@ priv fn generate(args: Vec<str>, params: Vec<Parameter>) -> str needs { std.sys.
         i += 2
     }
     let source = direct_source(info, settings)?
-    if !cloth { return surface_output(source, delivery(output,0)?, true, args[2],"")? }
+    if !cloth {
+        let out = delivery(output,0)?
+        if !variations.is_empty() { return surface_batch(info,source,settings,variations,out,args[2])? }
+        return surface_output(source, out, true, args[2],"")?
+    }
     let doc = document("", source, params)?
     if !variations.is_empty() {
         let opts = variation_options(variations, params, n)?
