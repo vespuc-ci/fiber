@@ -1,6 +1,6 @@
 # Corpus Fiber
 
-Fiber bakes a plain-text `.fiber` recipe into tileable PBR maps for woven cloth, wood, painted metal or concrete. It runs offline on the CPU.
+Fiber turns plain-text `.fiber` recipes into tileable PBR maps for woven cloth and a broad range of everyday surfaces: wood, metal, stone, plastics, leather, masonry, ceramics, glass, paper and more. It runs offline on the CPU.
 
 ![Blue-green and honey yarns crossing in a herringbone weave on folded cloth.](https://media.vespuc.ci/v1/fiber/herringbone.jpg)
 
@@ -16,6 +16,30 @@ blood -V
 blood load .
 blood check && blood lint && blood build --release -o out/csfiber
 ```
+
+## Discover and bake a material
+
+List the available surface and cloth families, then inspect one material and one field:
+
+```sh
+./out/csfiber list materials --kind surface --json
+./out/csfiber list materials --kind cloth --json
+./out/csfiber describe walnut --json
+./out/csfiber describe walnut --field finish --json
+```
+
+Bake a walnut surface with a matte finish and, in a separate run, a finer linen weave. Each bake uses its own fresh directory; `quality` checks the resulting maps.
+
+```sh
+work=$(mktemp -d out/materials.XXXXXX)
+./out/csfiber generate walnut "$work/desk" 512 --set finish=matte
+./out/csfiber surface quality "$work/desk"
+./out/csfiber describe linen --field coarseness --json
+./out/csfiber generate linen "$work/napkin" 512 --set coarseness=fine
+./out/csfiber quality "$work/napkin"
+```
+
+See [material recipes, fields and map guidance](MATERIALS.md) for recipes and details. For the full material list, run `./out/csfiber list materials`. Surface optical values such as transmission and IOR are shader constants, not generated PNG maps.
 
 ## Bake the fabric
 

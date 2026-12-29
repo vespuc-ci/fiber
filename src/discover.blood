@@ -41,13 +41,22 @@ priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std
         std.sys.Stdio.write_out("${std.json.encode(schema)}\n")?
         return
     }
-    if args[0] == "list" && end == 2 && args[1] == "materials" {
-        let names = material_names()
+    if args[0] == "list" && args.len() >= 2 && args[1] == "materials" && (end == 2 || end == 4) {
+        let names = if end == 2 {
+            material_names()
+        } else {
+            if args[2] != "--kind" || (args[3] != "cloth" && args[3] != "surface") { fail usage(args) }
+            let selected: Vec<str> = []
+            let source = if args[3] == "cloth" { fabrics() } else { surface_families() }
+            for name in source { selected.push(name.clone()) }
+            selected
+        }
         let result = if json { std.json.encode(Materials { version: VERSION, materials: names }) } else { std.text.join(names, "\n") }
         std.sys.Stdio.write_out("$result\n")?
         return
     }
-    if args[0] == "list" && (end == 2 || end == 3) && args[1] == "colors" {
+    if args[0] == "list" && args.len() >= 2 && args[1] == "materials" { fail usage(args) }
+    if args[0] == "list" && args.len() >= 2 && (end == 2 || end == 3) && args[1] == "colors" {
         let names = if end == 3 { load_colors(args[2], mut refs)? } else { named_colors() }
         if json { std.sys.Stdio.write_out("${std.json.encode(names)}\n")? }
         else {
@@ -55,7 +64,7 @@ priv fn discover(args: Vec<str>, params: Vec<Parameter>) needs { std.sys.Fs, std
         }
         return
     }
-    if args[0] == "list" && (end == 2 || end == 3) && args[1] == "presets" {
+    if args[0] == "list" && args.len() >= 2 && (end == 2 || end == 3) && args[1] == "presets" {
         let files: Vec<str> = []
         if end == 3 {
             if args[2].starts_with("--") { fail usage(args) }
